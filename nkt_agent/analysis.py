@@ -5,6 +5,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
+DEFAULT_BOOK = "input-data/NKT case.xlsx"
 DATA = "данные"
 DICTIONARY = "описание_параметров"
 TARGET = "Факты выявления коррозии НКТ на скважине"

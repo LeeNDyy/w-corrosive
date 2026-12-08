@@ -2,12 +2,12 @@
 import argparse
 import sys
 
-from .analysis import InputError, report
+from .analysis import DEFAULT_BOOK, InputError, report
 
 
 def main():
     parser = argparse.ArgumentParser(description="Анализ Excel-книги НКТ без обучения модели")
-    parser.add_argument("file", nargs="?", default="Материалы /NKT case.xlsx", help="путь к Excel-файлу")
+    parser.add_argument("file", nargs="?", default=DEFAULT_BOOK, help="путь к Excel-файлу")
     args = parser.parse_args()
     try:
         print(report(args.file))
