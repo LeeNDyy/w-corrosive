@@ -8,13 +8,13 @@ import json
 
 import numpy as np
 import sklearn
-from sklearn.model_selection import GroupKFold, StratifiedGroupKFold
+from sklearn.model_selection import StratifiedGroupKFold
 
 from .analysis import DEFAULT_BOOK, SPEED, TARGET, WELL, InputError, blank, file_hash, read_book
 from .data_research import RECORD_ID, finite_number
 from .features import FEATURE_COLUMNS, feature_matrix, make_preprocessor
 
-PROTOCOL_VERSION = "t03-v1"
+PROTOCOL_VERSION = "t03-v2"
 RANDOM_STATE = 42
 N_SPLITS = 5
 
@@ -67,6 +67,22 @@ def stratified_splitter():
     return StratifiedGroupKFold(n_splits=N_SPLITS, shuffle=True, random_state=RANDOM_STATE)
 
 
+class StableRegressionGroupKFold:
+    """Распределить группы по размеру с явным порядком при равенстве."""
+
+    def split(self, X, y, groups):
+        counts = Counter(groups)
+        fold_groups = [set() for _ in range(N_SPLITS)]
+        fold_sizes = [0] * N_SPLITS
+        for group in sorted(counts, key=lambda code: (-counts[code], code)):
+            fold = min(range(N_SPLITS), key=lambda index: (fold_sizes[index], index))
+            fold_groups[fold].add(group)
+            fold_sizes[fold] += counts[group]
+        for selected in fold_groups:
+            validation = np.fromiter((group in selected for group in groups), dtype=bool, count=len(groups))
+            yield np.flatnonzero(~validation), np.flatnonzero(validation)
+
+
 def grouped_splits(splitter, labels, groups, purpose):
     if len(set(groups)) < N_SPLITS:
         raise InputError(f"{purpose}. Для {N_SPLITS} частей нужно хотя бы {N_SPLITS} кодов скважин")
@@ -91,7 +107,7 @@ def task_data(X, y, eligible, groups, record_ids, outer, *, classification):
     test = Partition(X[test_rows], y[test_rows], groups[test_rows], record_ids[test_rows])
     mode = "Классификация" if classification else "Регрессия"
     require_separation(train.y, test.y, train.groups, test.groups, classification, f"{mode}, внешний тест")
-    splitter = stratified_splitter() if classification else GroupKFold(n_splits=N_SPLITS)
+    splitter = stratified_splitter() if classification else StableRegressionGroupKFold()
     folds = grouped_splits(splitter, train.y, train.groups, f"{mode}, внутренняя проверка")
     for number, (fit, validate) in enumerate(folds, start=1):
         require_separation(

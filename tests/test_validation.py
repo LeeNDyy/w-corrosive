@@ -1,4 +1,6 @@
 from collections import Counter
+from hashlib import sha256
+import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -10,7 +12,7 @@ from nkt_agent.data_research import CONTEXT, DAMAGE_TYPE, FAILURES, PH, RECORD_I
 from nkt_agent.features import (
     CATEGORICAL_FEATURES, FEATURE_COLUMNS, NUMERIC_FEATURES, feature_matrix, make_preprocessor,
 )
-from nkt_agent.validation import prepare_data, validation_report
+from nkt_agent.validation import PROTOCOL_VERSION, StableRegressionGroupKFold, prepare_data, validation_report
 
 
 SOURCE_BOOK = Path(__file__).resolve().parents[1] / analysis.DEFAULT_BOOK
@@ -86,9 +88,10 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(self.prepared.source_sha256, analysis.file_hash(SOURCE_BOOK))
         self.assertEqual(
             self.prepared.partition_sha256,
-            "cb260b19af070604f04eeb4b61f5db3a8ef2ee0a06ff8d2a15cfed18f29251cc",
-            "Изменился состав выборок протокола t03-v1",
+            "eeb5c5230db19b510b44a874199bfb41e910df64ec468b26069a5faa036b590b",
+            "Изменился состав выборок протокола t03-v2",
         )
+        self.assertEqual(PROTOCOL_VERSION, "t03-v2")
         self.assertEqual(repeated.source_sha256, self.prepared.source_sha256)
         self.assertEqual(repeated.partition_sha256, self.prepared.partition_sha256)
         for mode in ("classification", "regression"):
@@ -100,6 +103,25 @@ class ValidationTests(unittest.TestCase):
                 for original_fold, repeated_fold in zip(original_task.folds, repeated_task.folds):
                     for original_indices, repeated_indices in zip(original_fold, repeated_fold):
                         np.testing.assert_array_equal(original_indices, repeated_indices)
+
+    def test_outer_and_classification_membership_match_v1_snapshot(self):
+        # Снимки получены до изменения регрессионных внутренних фолдов.
+        def digest(value):
+            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            return sha256(encoded).hexdigest()
+
+        classification = self.prepared.classification
+        regression = self.prepared.regression
+        outer = [
+            {"train": task.train.record_ids.tolist(), "test": task.test.record_ids.tolist()}
+            for task in (classification, regression)
+        ]
+        classification_membership = {
+            **outer[0],
+            "validation": [classification.train.record_ids[v].tolist() for _, v in classification.folds],
+        }
+        self.assertEqual(digest(outer), "dba2f9b05598cc70ff246c92405ac58e3a30f65cda1b74555331bf7057dd2f19")
+        self.assertEqual(digest(classification_membership), "bfc6fb32a41094dc49d20e2eb6ad8d6709053a36f1805233fd11757c98cdd07c")
 
     def test_validation_report_fits_only_training_rows_in_each_fold_and_final_fit(self):
         expected_fits = []
@@ -123,6 +145,32 @@ class ValidationTests(unittest.TestCase):
                 np.asarray(expected[:, numeric_indices], dtype=float),
             )
             np.testing.assert_array_equal(observed[:, categorical_indices], expected[:, categorical_indices])
+
+
+class StableRegressionGroupKFoldTests(unittest.TestCase):
+    def test_equal_counts_and_permuted_rows_preserve_group_assignments(self):
+        fixtures = (
+            ("CCCBBBAAAGGFFEEDD", [{"A"}, {"B"}, {"C"}, {"D", "F"}, {"E", "G"}]),
+            ("ZZZZAAABBCDE", [{"Z"}, {"A"}, {"B"}, {"C", "E"}, {"D"}]),
+        )
+        for values, expected in fixtures:
+            with self.subTest(groups=values):
+                self.assert_group_assignments(np.array(list(values)), expected)
+
+    def assert_group_assignments(self, groups, expected):
+        permutations = (np.arange(len(groups)), np.arange(len(groups))[::-1],
+                        np.random.default_rng(42).permutation(len(groups)))
+        for permutation in permutations:
+            permuted = groups[permutation]
+            folds = tuple(StableRegressionGroupKFold().split(permuted, None, permuted))
+            self.assertEqual([set(permuted[validation]) for _, validation in folds], expected)
+            coverage = Counter()
+            for fit, validation in folds:
+                self.assertEqual(set(fit) | set(validation), set(range(len(groups))))
+                self.assertTrue(set(fit).isdisjoint(validation))
+                self.assertTrue(set(permuted[fit]).isdisjoint(permuted[validation]))
+                coverage.update(validation)
+            self.assertEqual(coverage, Counter(range(len(groups))))
 
 
 class PreprocessingTests(unittest.TestCase):
