@@ -58,9 +58,10 @@ class FactTests(unittest.TestCase):
             read_facts(self.path)
 
     def test_cli_selected_and_invalid_limit(self):
-        result = subprocess.run([sys.executable, '-m', 'nkt_agent.facts', str(self.path), '--record-id', 'b'], capture_output=True, text=True, check=True)
+        command = [sys.executable, '-X', 'utf8', '-m', 'nkt_agent.facts', str(self.path)]
+        result = subprocess.run([*command, '--record-id', 'b'], capture_output=True, encoding='utf-8', check=True)
         self.assertEqual(json.loads(result.stdout)['records'][0]['fact'], 1)
-        result = subprocess.run([sys.executable, '-m', 'nkt_agent.facts', str(self.path), '--limit', '0'], capture_output=True, text=True)
+        result = subprocess.run([*command, '--limit', '0'], capture_output=True, encoding='utf-8')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Лимит', result.stderr)
 

@@ -34,7 +34,7 @@ def file_hash(path):
     return digest.hexdigest()
 
 
-def read_book(path):
+def read_book(path, *, required=REQUIRED):
     path = Path(path)
     if not path.is_file():
         raise InputError(f"Файл не найден: {path}")
@@ -57,7 +57,7 @@ def read_book(path):
     headers = list(raw[0])
     if any(not isinstance(h, str) or blank(h) for h in headers) or len(set(headers)) != len(headers):
         raise InputError("Пустые, нестроковые или повторяющиеся заголовки данных")
-    missing = REQUIRED - set(headers)
+    missing = required - set(headers)
     if missing:
         raise InputError("Нет обязательных столбцов: " + ", ".join(sorted(missing)))
     if tuple(dictionary[0][:5]) != DICT_HEADERS:
@@ -71,10 +71,11 @@ def read_book(path):
     rows = [row for row in raw[1:] if any(not blank(x) for x in row)]
     if not rows:
         raise InputError("Нет записей на листе данных")
-    target_index = headers.index(TARGET)
-    bad = [value for row in rows if not blank(value := row[target_index]) and (isinstance(value, bool) or value not in (0, 1))]
-    if bad:
-        raise InputError(f"Целевой класс должен быть 0 или 1; некорректных значений: {len(bad)}")
+    if TARGET in required:
+        target_index = headers.index(TARGET)
+        bad = [value for row in rows if not blank(value := row[target_index]) and (isinstance(value, bool) or value not in (0, 1))]
+        if bad:
+            raise InputError(f"Целевой класс должен быть 0 или 1; некорректных значений: {len(bad)}")
     return headers, rows, entries
 
 
