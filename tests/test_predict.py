@@ -1,13 +1,17 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import sklearn
+from openpyxl import Workbook
 from sklearn.base import BaseEstimator, ClassifierMixin
 
-from nkt_agent.analysis import InputError, WELL
+from nkt_agent.analysis import DATA, DICTIONARY, DICT_HEADERS, InputError, WELL, read_book
 from nkt_agent.data_research import RECORD_ID
+from nkt_agent.features import FEATURE_COLUMNS
 from nkt_agent.predict import predict_records
 
 
@@ -40,7 +44,8 @@ class PredictTests(unittest.TestCase):
         self.patches = [
             patch("nkt_agent.predict.prepare_data", return_value=prepared),
             patch("nkt_agent.predict.candidates", return_value={"fake": Model()}),
-            patch("nkt_agent.predict.select_model", return_value=("fake", {"fake": {"pooled_oof": {"threshold": 0.6}}})),
+            patch("nkt_agent.predict.select_model", return_value=("fake", {
+                "fake": {"pooled_oof": {"threshold": 0.6}, "target_met": False}})),
             patch("nkt_agent.predict.file_hash", return_value="input"),
             patch("nkt_agent.predict.read_book", return_value=([RECORD_ID, WELL], [("r1", "well-a"), ("r2", "well-c")], [])),
             patch("nkt_agent.predict.feature_matrix", side_effect=lambda h, rows: np.array([[0.2 if row[0] == "r1" else 0.7] for row in rows])),
@@ -59,6 +64,27 @@ class PredictTests(unittest.TestCase):
         self.assertEqual(result["partition_sha256"], "partition")
         self.assertEqual(result["numpy_version"], np.__version__)
         self.assertEqual(result["scikit_learn_version"], sklearn.__version__)
+        self.assertEqual([r["score"] for r in result["records"]], [0.2, 0.7])
+
+    def test_prediction_book_has_features_and_no_target_columns(self):
+        headers = [RECORD_ID, WELL, *FEATURE_COLUMNS]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "features.xlsx"
+            book = Workbook()
+            book.active.title = DATA
+            book[DATA].append(headers)
+            book[DATA].append(["r1", "well-a", *[None] * len(FEATURE_COLUMNS)])
+            dictionary = book.create_sheet(DICTIONARY)
+            dictionary.append(DICT_HEADERS)
+            for name in headers:
+                dictionary.append([name, "роль", "тип", "единица", "описание"])
+            book.save(path)
+            book.close()
+            with patch("nkt_agent.predict.read_book", wraps=read_book):
+                result = predict_records(input_book=path, objective="balanced")
+        self.assertEqual(result["objective"], "balanced")
+        self.assertFalse(result["oof_target_met"])
+        self.assertEqual(result["records"][0]["class"], 0)
 
     def test_limit_and_unknown_record(self):
         self.assertEqual(len(predict_records(limit=1)["records"]), 1)
@@ -71,6 +97,12 @@ class PredictTests(unittest.TestCase):
         with patch("nkt_agent.predict.read_book", return_value=([RECORD_ID, WELL], [("r1", "a"), ("r1", "b")], [])):
             with self.assertRaisesRegex(InputError, "повторяющиеся"):
                 predict_records()
+
+    def test_whitespace_in_well_code_does_not_hide_training_membership(self):
+        with patch("nkt_agent.predict.read_book", return_value=([RECORD_ID, WELL], [("r1", " well-a ")], [])):
+            result = predict_records()
+        self.assertTrue(result["records"][0]["training_well_group"])
+        self.assertEqual(result["records"][0]["well"], " well-a ")
 
 
 if __name__ == "__main__":
