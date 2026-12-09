@@ -12,11 +12,12 @@ from sklearn.model_selection import StratifiedGroupKFold
 
 from .analysis import DEFAULT_BOOK, SPEED, TARGET, WELL, InputError, blank, file_hash, read_book
 from .data_research import RECORD_ID, finite_number
-from .features import FEATURE_COLUMNS, feature_matrix, make_preprocessor
+from .features import FEATURE_COLUMNS, OPERATING_DAYS, WALL_THICKNESS, feature_matrix, make_preprocessor, mask_features
 
 PROTOCOL_VERSION = "t03-v2"
 RANDOM_STATE = 42
 N_SPLITS = 5
+REGRESSION_EXCLUDED_FEATURES = (OPERATING_DAYS, WALL_THICKNESS)
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,11 @@ def identifier_column(rows, index, name):
     if any(not isinstance(value, str) or blank(value) for value in values):
         raise InputError(f"Столбец «{name}» должен содержать непустые текстовые коды")
     return np.asarray(values, dtype=object)
+
+
+def well_groups(rows, index):
+    """Коды с пробельным оформлением относятся к одной группе."""
+    return np.asarray([value.strip() for value in identifier_column(rows, index, WELL)], dtype=object)
 
 
 def target_columns(rows, index):
@@ -101,6 +107,17 @@ def require_separation(train_y, test_y, train_groups, test_groups, classificatio
         raise InputError(f"{purpose}. Обучающая и контрольная части должны содержать оба класса")
 
 
+def validate_folds(y, groups, folds, *, classification, purpose):
+    folds = tuple(folds)
+    if not folds or not np.array_equal(
+        np.sort(np.concatenate([valid for _, valid in folds])), np.arange(len(y)),
+    ):
+        raise InputError(f"{purpose}. Контрольные части должны покрывать каждую запись один раз")
+    for fit, valid in folds:
+        require_separation(y[fit], y[valid], groups[fit], groups[valid], classification, purpose)
+    return folds
+
+
 def task_data(X, y, eligible, groups, record_ids, outer, *, classification):
     train_rows, test_rows = (rows[eligible[rows]] for rows in outer)
     train = Partition(X[train_rows], y[train_rows], groups[train_rows], record_ids[train_rows])
@@ -108,15 +125,9 @@ def task_data(X, y, eligible, groups, record_ids, outer, *, classification):
     mode = "Классификация" if classification else "Регрессия"
     require_separation(train.y, test.y, train.groups, test.groups, classification, f"{mode}, внешний тест")
     splitter = stratified_splitter() if classification else StableRegressionGroupKFold()
-    folds = grouped_splits(splitter, train.y, train.groups, f"{mode}, внутренняя проверка")
-    for number, (fit, validate) in enumerate(folds, start=1):
-        require_separation(
-            train.y[fit], train.y[validate], train.groups[fit], train.groups[validate],
-            classification, f"{mode}, внутренняя часть {number}",
-        )
-    validation_rows = np.concatenate([validate for _, validate in folds])
-    if not np.array_equal(np.sort(validation_rows), np.arange(len(train.y))):
-        raise InputError(f"{mode}. Внутренняя проверка должна охватывать каждую обучающую запись один раз")
+    purpose = f"{mode}, внутренняя проверка"
+    folds = validate_folds(train.y, train.groups, grouped_splits(splitter, train.y, train.groups, purpose),
+                           classification=classification, purpose=purpose)
     return TaskData(train, test, folds)
 
 
@@ -143,7 +154,7 @@ def prepare_data(path=DEFAULT_BOOK):
     if source_hash != file_hash(path):
         raise InputError("Книга изменилась во время чтения. Повторите запуск.")
     index = {name: position for position, name in enumerate(headers)}
-    groups = identifier_column(rows, index, WELL)
+    groups = well_groups(rows, index)
     record_ids = identifier_column(rows, index, RECORD_ID)
     if len(set(record_ids)) != len(record_ids):
         raise InputError(f"В столбце «{RECORD_ID}» есть повторяющиеся коды записей")
@@ -158,7 +169,9 @@ def prepare_data(path=DEFAULT_BOOK):
     outer = tuple(usable[part] for part in shared_folds[0])
     X = feature_matrix(headers, rows)
     classification = task_data(X, classes, has_class, groups, record_ids, outer, classification=True)
-    regression = task_data(X, speeds, has_speed, groups, record_ids, outer, classification=False)
+    # В исходной книге скорость воспроизводится из толщины и наработки.
+    regression_X = mask_features(X, REGRESSION_EXCLUDED_FEATURES)
+    regression = task_data(regression_X, speeds, has_speed, groups, record_ids, outer, classification=False)
     development_groups = set(classification.train.groups) | set(regression.train.groups)
     test_groups = set(classification.test.groups) | set(regression.test.groups)
     if development_groups & test_groups:
@@ -204,6 +217,7 @@ def validation_report(path=DEFAULT_BOOK):
         "random_state": RANDOM_STATE,
         "n_splits": N_SPLITS,
         "features": FEATURE_COLUMNS,
+        "regression_excluded_features": REGRESSION_EXCLUDED_FEATURES,
         "classification": task_summary(prepared.classification, classification=True),
         "regression": task_summary(prepared.regression, classification=False),
     }
