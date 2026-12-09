@@ -8,10 +8,11 @@ from sklearn.base import clone
 
 from .analysis import DEFAULT_BOOK, InputError
 from .classification import candidates, metrics
-from .validation import prepare_data
+from .validation import prepare_data, validate_folds
 
 
 def out_of_fold_scores(train, folds, model):
+    folds = validate_folds(train.y, train.groups, folds, classification=True, purpose="Внеобучающие прогнозы T04")
     scores = np.full(len(train.y), np.nan)
     for fit, valid in folds:
         fitted = clone(model).fit(train.X[fit], train.y[fit])

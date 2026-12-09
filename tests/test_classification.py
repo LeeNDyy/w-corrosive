@@ -5,6 +5,7 @@ import numpy as np
 from scipy.sparse import issparse
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
 
+from nkt_agent.analysis import InputError
 from nkt_agent.classification import candidates, choose_threshold, metrics, select_model
 from nkt_agent.features import FEATURE_COLUMNS, NUMERIC_FEATURES
 from nkt_agent.validation import Partition
@@ -90,6 +91,16 @@ class ClassificationTests(unittest.TestCase):
         self.assertIsNone(result["precision"])
         self.assertEqual(result["confusion_matrix"], {"tn": 1, "fp": 0, "fn": 1, "tp": 0})
 
+    def test_balanced_threshold_improves_weaker_metric_without_splitting_ties(self):
+        y = np.array([1] * 10 + [1, 0] * 5 + [1] * 5 + [0] * 20)
+        scores = np.repeat([0.9, 0.6, 0.4, 0.1], [10, 10, 5, 20])
+        precision, _ = choose_threshold(y, scores)
+        balanced, met = choose_threshold(y, scores, objective="balanced")
+        self.assertEqual(precision["threshold"], 0.9)
+        self.assertEqual(balanced["threshold"], 0.4)
+        self.assertEqual(balanced["confusion_matrix"], {"tp": 20, "fp": 5, "fn": 0, "tn": 20})
+        self.assertFalse(met)
+
     def test_selection_fits_only_internal_training_rows(self):
         x = np.column_stack((np.arange(20), np.tile([0.2, 0.8], 10)))
         y = np.tile([0, 1], 10)
@@ -100,6 +111,16 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(name, "test")
         self.assertEqual(RecordingClassifier.fit_rows, [set(range(10)), set(range(10, 20))])
         self.assertEqual(result[name]["pooled_oof"]["confusion_matrix"]["tp"], 10)
+
+    def test_selection_rejects_well_shared_between_fit_and_validation(self):
+        x = np.zeros((8, 2))
+        y = np.tile([0, 0, 1, 1], 2)
+        train = Partition(x, y, np.arange(8) // 2, np.arange(8))
+        even, odd = np.arange(0, 8, 2), np.arange(1, 8, 2)
+        RecordingClassifier.fit_rows = []
+        with self.assertRaisesRegex(InputError, "пересечение кодов скважин"):
+            select_model(train, ((even, odd), (odd, even)), {"test": RecordingClassifier()})
+        self.assertEqual(RecordingClassifier.fit_rows, [])
 
 
 if __name__ == "__main__":

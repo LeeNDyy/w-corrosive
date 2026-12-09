@@ -2,7 +2,8 @@ import unittest
 import numpy as np
 
 from nkt_agent.classification import choose_threshold
-from nkt_agent.classification_single_study import native_values, one_column, precision_threshold
+from nkt_agent.catboost_model import native_values
+from nkt_agent.classification_single_study import one_column, precision_threshold
 from nkt_agent.features import FEATURE_COLUMNS, NUMERIC_FEATURES
 
 

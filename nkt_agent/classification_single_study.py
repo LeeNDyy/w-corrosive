@@ -3,7 +3,7 @@ import argparse
 import json
 import numpy as np
 import sklearn
-from sklearn.base import BaseEstimator, ClassifierMixin, clone
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import average_precision_score
@@ -13,6 +13,7 @@ from sklearn.tree import DecisionTreeClassifier
 from threadpoolctl import threadpool_limits
 
 from .analysis import DEFAULT_BOOK, InputError
+from .catboost_model import NativeCatBoost
 from .classification import candidates
 from .classification_extended_study import counts
 from .classification_recall_study import select_recall_threshold
@@ -27,29 +28,6 @@ def one_column(index):
     return Pipeline([('preprocess', ColumnTransformer([('column', preprocessing, [index])])),
                      ('model', DecisionTreeClassifier(max_leaf_nodes=7, min_samples_leaf=15,
                                                       random_state=RANDOM_STATE))])
-
-
-def native_values(X):
-    """Категории задаются строками, численные пропуски CatBoost обрабатывает сам."""
-    result = np.asarray(X, dtype=object).copy()
-    result[:, :len(NUMERIC_FEATURES)] = np.asarray(result[:, :len(NUMERIC_FEATURES)], dtype=float)
-    for i in range(len(NUMERIC_FEATURES), len(FEATURE_COLUMNS)):
-        result[:, i] = ['__MISSING__' if value is None else str(value) for value in result[:, i]]
-    return result
-
-
-class NativeCatBoost(ClassifierMixin, BaseEstimator):
-    def fit(self, X, y):
-        from catboost import CatBoostClassifier
-        self.model_ = CatBoostClassifier(iterations=200, depth=5, learning_rate=0.07, l2_leaf_reg=3,
-            verbose=False, thread_count=1, random_seed=RANDOM_STATE, allow_writing_files=False,
-            cat_features=list(range(len(NUMERIC_FEATURES), len(FEATURE_COLUMNS))))
-        self.model_.fit(native_values(X), y)
-        self.classes_ = self.model_.classes_
-        return self
-
-    def predict_proba(self, X):
-        return self.model_.predict_proba(native_values(X))
 
 
 def native_catboost():
