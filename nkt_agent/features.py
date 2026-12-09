@@ -9,10 +9,12 @@ from .analysis import InputError, blank
 from .data_research import PERFORATION_DEPTH, PH, PUMP_DEPTH, WELL_DEPTH, finite_number, parse_ph
 
 
+OPERATING_DAYS = "ННО текущ., сут"
+WALL_THICKNESS = "Толщина стенки НКТ, мм"
 NUMERIC_FEATURES = (
     WELL_DEPTH,
     PUMP_DEPTH,
-    "ННО текущ., сут",
+    OPERATING_DAYS,
     "Температура пластовая, оC",
     "Давление на устье, атм",
     "Давление пластовое, атм",
@@ -43,10 +45,22 @@ CATEGORICAL_FEATURES = (
     "Материал НКТ группа прочности (вверх подвески НКТ)",
     "Материал НКТ группа прочности(середина подвески НКТ)",
     "Материал НКТ группа прочности (низ подвески НКТ)",
-    "Толщина стенки НКТ, мм",
+    WALL_THICKNESS,
     "Тип насоса",
 )
 FEATURE_COLUMNS = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+CORE_6_FEATURES = (
+    "Глубина перфорации, м", "Температура пластовая, оC", "CО2, мг/л",
+    "Cредняя обводненность, %", "ННО текущ., сут", "Давление на устье, атм",
+)
+ADDITIONAL_FEATURES = (
+    "Cреднее значение КВЧ, мг/л", "Плотность воды, кг/м3", "рН воды, ед",
+    "Ca2+", "Давление пластовое, атм", "Газовый фактор м3/т",
+)
+SHORT_FEATURE_SETS = {
+    "all": FEATURE_COLUMNS, "core2": CORE_6_FEATURES[:2], "core6": CORE_6_FEATURES,
+    "core10": CORE_6_FEATURES + ADDITIONAL_FEATURES[:4], "core12": CORE_6_FEATURES + ADDITIONAL_FEATURES,
+}
 
 
 def _numeric_value(name, value):
@@ -81,6 +95,14 @@ def feature_matrix(headers, rows):
         convert = _numeric_value if name in NUMERIC_FEATURES else _categorical_value
         matrix[:, column] = [convert(name, row[source_column]) for row in rows]
     return matrix
+
+
+def mask_features(X, names):
+    """Отключить выбранные входы, сохранив порядок колонок для преобразователя."""
+    masked = X.copy()
+    for name in names:
+        masked[:, FEATURE_COLUMNS.index(name)] = np.nan if name in NUMERIC_FEATURES else None
+    return masked
 
 
 def make_preprocessor():

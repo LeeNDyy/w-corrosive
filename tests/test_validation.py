@@ -10,9 +10,12 @@ import numpy as np
 from nkt_agent import analysis
 from nkt_agent.data_research import CONTEXT, DAMAGE_TYPE, FAILURES, PH, RECORD_ID
 from nkt_agent.features import (
-    CATEGORICAL_FEATURES, FEATURE_COLUMNS, NUMERIC_FEATURES, feature_matrix, make_preprocessor,
+    CATEGORICAL_FEATURES, FEATURE_COLUMNS, NUMERIC_FEATURES, OPERATING_DAYS, WALL_THICKNESS,
+    feature_matrix, make_preprocessor,
 )
-from nkt_agent.validation import PROTOCOL_VERSION, StableRegressionGroupKFold, prepare_data, validation_report
+from nkt_agent.validation import (
+    PROTOCOL_VERSION, StableRegressionGroupKFold, prepare_data, validation_report, well_groups,
+)
 
 
 SOURCE_BOOK = Path(__file__).resolve().parents[1] / analysis.DEFAULT_BOOK
@@ -82,6 +85,21 @@ class ValidationTests(unittest.TestCase):
         observed.update(zip(regression.test.record_ids, regression.test.y))
         self.assertEqual(len(regression.train.y) + len(regression.test.y), len(expected))
         self.assertEqual(observed, expected)
+
+    def test_regression_masks_inputs_that_reconstruct_the_target(self):
+        days = FEATURE_COLUMNS.index(OPERATING_DAYS)
+        thickness = FEATURE_COLUMNS.index(WALL_THICKNESS)
+        regression = self.prepared.regression
+        for partition in (regression.train, regression.test):
+            self.assertTrue(np.isnan(partition.X[:, days].astype(float)).all())
+            self.assertTrue(all(value is None for value in partition.X[:, thickness]))
+        classification = self.prepared.classification
+        self.assertTrue(np.isfinite(classification.train.X[:, days].astype(float)).any())
+        self.assertTrue(any(value is not None for value in classification.train.X[:, thickness]))
+
+    def test_well_grouping_normalizes_surrounding_whitespace(self):
+        groups = well_groups([("well-1",), (" well-1\t",), ("well-2",)], {analysis.WELL: 0})
+        np.testing.assert_array_equal(groups, ["well-1", "well-1", "well-2"])
 
     def test_split_is_reproducible_for_same_source(self):
         repeated = prepare_data(SOURCE_BOOK)
