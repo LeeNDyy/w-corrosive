@@ -8,10 +8,11 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 from threadpoolctl import threadpool_limits
 
 from .analysis import DEFAULT_BOOK, InputError
+from .catboost_model import native_values
 from .classification import candidates
 from .classification_extended_study import counts
 from .classification_recall_study import select_recall_threshold
-from .classification_single_study import native_catboost, native_values, precision_threshold
+from .classification_single_study import native_catboost, precision_threshold
 from .classification_tradeoffs import out_of_fold_scores
 from .features import FEATURE_COLUMNS, NUMERIC_FEATURES
 from .validation import Partition, RANDOM_STATE, grouped_splits, prepare_data, require_separation, stratified_splitter
