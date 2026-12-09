@@ -1,0 +1,9 @@
+# Отдельное окружение Python 3.11; не устанавливать вместе с requirements.txt.
+# Проверенные основные версии для локального режима TabPFN v2.
+tabpfn==2.0.9
+torch==2.15.0
+scikit-learn==1.6.1
+numpy==2.4.6
+scipy==1.17.1
+pandas==2.3.3
+openpyxl==3.1.5

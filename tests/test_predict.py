@@ -61,6 +61,8 @@ class PredictTests(unittest.TestCase):
         np.testing.assert_array_equal(Model.fit_inputs[0][0], [[0.1], [0.8]])
         np.testing.assert_array_equal(Model.fit_inputs[0][1], [0, 1])
         self.assertNotIn("test", result)
+        self.assertTrue(any("коды исходной книги" in item or "кодам исходной книги" in item for item in result["limitations"]))
+        self.assertFalse(any("TabPFN" in item for item in result["limitations"]))
         self.assertEqual(result["partition_sha256"], "partition")
         self.assertEqual(result["numpy_version"], np.__version__)
         self.assertEqual(result["scikit_learn_version"], sklearn.__version__)
@@ -85,6 +87,18 @@ class PredictTests(unittest.TestCase):
         self.assertEqual(result["objective"], "balanced")
         self.assertFalse(result["oof_target_met"])
         self.assertEqual(result["records"][0]["class"], 0)
+
+    def test_tabpfn_uses_selected_train_threshold_and_never_test(self):
+        with patch("nkt_agent.tabpfn_model.validate_checkpoint", return_value=Path("weights")), \
+             patch("nkt_agent.tabpfn_model.LocalTabPFNV2", return_value=Model()), \
+             patch("nkt_agent.predict.select_model", return_value=("tabpfn_v2", {
+                 "tabpfn_v2": {"pooled_oof": {"threshold": 0.6}, "target_met": True}})) as selection:
+            result = predict_records(estimator="tabpfn", checkpoint="weights", objective="precision")
+        self.assertEqual(list(selection.call_args.args[2]), ["tabpfn_v2"])
+        self.assertEqual(result["threshold"], 0.6)
+        self.assertEqual([row["class"] for row in result["records"]], [0, 1])
+        self.assertEqual(len(Model.fit_inputs), 1)
+        self.assertTrue(any("TabPFN" in item and "recall 95%" in item for item in result["limitations"]))
 
     def test_limit_and_unknown_record(self):
         self.assertEqual(len(predict_records(limit=1)["records"]), 1)
