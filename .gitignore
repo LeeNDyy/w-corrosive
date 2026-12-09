@@ -1,3 +1,10 @@
 .venv/
 __pycache__/
 *.py[cod]
+
+# Optional isolated TabPFN environment
+.venv-tabpfn/
+
+# Локальная сборка макета интерфейса
+web/node_modules/
+web/dist/

@@ -16,7 +16,7 @@ from .validation import PROTOCOL_VERSION, identifier_column, prepare_data
 
 
 def predict_records(training_book=DEFAULT_BOOK, input_book=None, *, record_ids=None, limit=20,
-                    objective="precision", estimator="auto", feature_set="all"):
+                    objective="precision", estimator="auto", feature_set="all", checkpoint=None):
     """Обучить на T03 train и классифицировать строки совместимой книги."""
     if limit is not None and limit < 1:
         raise InputError("Лимит должен быть положительным")
@@ -31,7 +31,14 @@ def predict_records(training_book=DEFAULT_BOOK, input_book=None, *, record_ids=N
         train = replace(task.train, X=mask_features(task.train.X, excluded))
     else:
         train = task.train
-    models = candidates(estimator)
+    if estimator == "tabpfn":
+        from .tabpfn_model import LocalTabPFNV2, validate_checkpoint
+        checkpoint = str(validate_checkpoint(checkpoint))
+        models = {"tabpfn_v2": LocalTabPFNV2(checkpoint=checkpoint)}
+    else:
+        if checkpoint is not None:
+            raise InputError("--checkpoint используется только с --model tabpfn")
+        models = candidates(estimator)
     winner, validation = select_model(train, task.folds, models, objective=objective)
     selection = validation[winner]
     oof_metrics = selection["pooled_oof"]
@@ -80,13 +87,15 @@ def predict_records(training_book=DEFAULT_BOOK, input_book=None, *, record_ids=N
         "oof_target_met": selection["target_met"], "oof_metrics": oof_metrics,
         "records": records,
         "limitations": [
-            "0: при последнем осмотре коррозия не обнаружена; 1: обнаружена.",
-            "Это экспериментальная классификация последнего осмотра, не прогноз будущей коррозии.",
+            "Классы 0 и 1 соответствуют кодам исходной книги; их расшифровка и момент осмотра требуют подтверждения.",
+            "Это экспериментальная классификация кодов книги, а не проверенный прогноз будущей коррозии.",
             "Оценки модели не калиброваны; порог не подтверждает вероятность или качество отдельного ответа.",
             "training_well_group=true означает пересечение группы скважины с обучением: результат не является независимой проверкой.",
             "Другие строки также не являются новой независимой оценкой; тест уже просматривался.",
             "Доступность признаков до осмотра и применимость к другим данным не подтверждены.",
-        ],
+            "Результаты предварительны; калибровка и качество на новых данных не подтверждены.",
+        ] + (["В предварительном сравнении TabPFN recall 95% не достигнут."]
+             if estimator == "tabpfn" else []),
     }
 
 
@@ -95,7 +104,8 @@ def main():
     parser.add_argument("file", nargs="?", default=None, help="книга для предсказаний (по умолчанию исходная)")
     parser.add_argument("--record-id", action="append", dest="record_ids", help="код записи; можно указать несколько раз")
     parser.add_argument("--objective", choices=OBJECTIVES, default="precision", help="правило выбора модели и порога")
-    parser.add_argument("--model", choices=ESTIMATOR_CHOICES, default="auto", help="вариант классификатора")
+    parser.add_argument("--model", choices=(*ESTIMATOR_CHOICES, "tabpfn"), default="auto", help="вариант классификатора")
+    parser.add_argument("--checkpoint", help="локальные официальные веса TabPFN v2 (только для --model tabpfn)")
     parser.add_argument("--features", choices=SHORT_FEATURE_SETS, default="all", help="набор признаков")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--limit", type=int, default=None, help="максимальное число записей (по умолчанию 20)")
@@ -105,7 +115,7 @@ def main():
     try:
         result = predict_records(
             input_book=args.file, record_ids=args.record_ids, limit=limit,
-            objective=args.objective, estimator=args.model, feature_set=args.features,
+            objective=args.objective, estimator=args.model, feature_set=args.features, checkpoint=args.checkpoint,
         )
     except (InputError, OSError, ValueError) as exc:
         parser.exit(2, f"Ошибка: {exc}\n")
