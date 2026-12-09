@@ -8,7 +8,7 @@
 | [T02](tickets/T02-data-research.md) | Исследование данных и признаков | T01 | закрыт |
 | [T03](tickets/T03-validation.md) | Подготовка данных и проверка | T02 | закрыт |
 | [T04](tickets/T04-classification.md) | Классификация | T03 | в работе |
-| [T05](tickets/T05-regression.md) | Регрессия | T03 | не начато |
+| [T05](tickets/T05-regression.md) | Регрессия | T03 | в работе |
 | [T06](tickets/T06-modeling-and-graphs.md) | Моделирование и графики | T02, T04, T05 | не начато |
 | [T07](tickets/T07-api-contract.md) | Контракт данных и API | T04, T05, T06 | не начато |
 | [T08](tickets/T08-web-interface.md) | Веб-интерфейс | T06, T07 | не начато |
