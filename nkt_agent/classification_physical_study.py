@@ -62,9 +62,10 @@ def study_models():
     return models
 
 
-def nested_evaluate(train, folds, model):
+def nested_evaluate(train, folds, model, *, include_balanced=False):
     scores = np.full(len(train.y), np.nan)
-    predictions = {key: np.full(len(train.y), -1) for key in ('precision', 'recall')}
+    objectives = ('precision', 'recall', 'balanced') if include_balanced else ('precision', 'recall')
+    predictions = {key: np.full(len(train.y), -1) for key in objectives}
     details = []
     for fit, valid in folds:
         subset = Partition(train.X[fit], train.y[fit], train.groups[fit], train.record_ids[fit])
@@ -75,6 +76,8 @@ def nested_evaluate(train, folds, model):
         precision_choice, feasible = choose_threshold(subset.y, inner_scores)
         thresholds = {'precision': precision_choice['threshold'],
                       'recall': select_recall_threshold(subset.y, inner_scores)}
+        if include_balanced:
+            thresholds['balanced'] = choose_threshold(subset.y, inner_scores, objective='balanced')[0]['threshold']
         fitted = clone(model).fit(subset.X, subset.y)
         scores[valid] = fitted.predict_proba(train.X[valid])[:, 1]
         for key, threshold in thresholds.items():
