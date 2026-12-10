@@ -2,15 +2,15 @@ import unittest
 from io import BytesIO
 from zipfile import ZipFile, ZIP_DEFLATED
 from openpyxl import Workbook
-from nkt_agent.analysis import InputError
-from nkt_agent.web_server import search_book, scenario
+from nkt_agent.analysis import SPEED, TARGET, InputError
+from nkt_agent.web_server import LIQUID_RATE, WATER_CUT, automatic_scenario, search_book, scenario
 
 
-def book(rows):
+def book(rows, extra_columns=()):
     wb = Workbook()
     ws = wb.active
     ws.title = 'данные'
-    ws.append(['№', 'Cкважина', 'Толщина стенки НКТ, мм'])
+    ws.append(['№', 'Cкважина', 'Толщина стенки НКТ, мм', *extra_columns])
     for row in rows:
         ws.append(row)
     stream = BytesIO()
@@ -25,11 +25,73 @@ class WebTests(unittest.TestCase):
         self.assertEqual(rows[0]['thickness'], 6.1)
         self.assertIsNone(rows[1]['thickness'])
         self.assertEqual(rows[1]['raw'], 'комб.')
+        self.assertIsNone(rows[0]['liquidRate'])
+        self.assertIsNone(rows[0]['waterCut'])
+        self.assertIsNone(rows[0]['forecast'])
         self.assertEqual(search_book(book([['N', 'C04_10', 2]]), 'C04_1'), [])
 
     def test_invalid_book(self):
         with self.assertRaises(InputError):
             search_book(b'not a workbook', 'C04_1')
+
+    def test_optional_production_values_are_validated_per_record(self):
+        content = book([
+            ['N_1', 'C04_1', 6.1, '39,877', 88],
+            ['N_2', 'C04_1', None, 0, '100,0'],
+            ['N_3', 'C04_1', 6.1, -1, 101],
+            ['N_4', 'C04_1', 6.1, True, 'NaN'],
+        ], [LIQUID_RATE, WATER_CUT])
+        rows = search_book(content, 'C04_1')
+        self.assertEqual([(row['liquidRate'], row['waterCut']) for row in rows],
+                         [(39.877, 88), (0, 100), (None, None), (None, None)])
+
+    def test_duplicate_optional_column_is_not_used(self):
+        content = book([['N_1', 'C04_1', 6.1, 50, 60, 10]], [LIQUID_RATE, LIQUID_RATE, WATER_CUT])
+        row, = search_book(content, 'C04_1')
+        self.assertIsNone(row['liquidRate'])
+        self.assertEqual(row['waterCut'], 10)
+
+    def test_catalog_includes_all_wells_and_keeps_duplicate_ids_separate(self):
+        content = book([
+            ['N', 'A', 6.1, '73'],
+            ['N', 'B', 'комб.', 'комб.'],
+        ], ['Диаметр НКТ'])
+        first, second = search_book(content)
+        self.assertEqual((first['record'], first['well'], first['row'], first['diameter']), ('N', 'A', 2, '73'))
+        self.assertEqual((second['record'], second['well'], second['row'], second['diameter']), ('N', 'B', 3, 'комб.'))
+        self.assertEqual(search_book(content, 'A'), [first])
+
+    def test_auto_forecast_uses_other_wells_and_ignores_duplicate_well_weight(self):
+        extra_columns = [LIQUID_RATE, WATER_CUT, 'Температура пластовая, оC', SPEED, TARGET]
+        content = book([
+            ['target', 'A', 6.0, 20, 70, 50, None, 1],
+            ['other-target-row', 'A', 6.0, 20, 70, 50, 1000, 0],
+            ['first', 'B', 5.0, 20, 70, 50, 1],
+            ['first-duplicate', 'B', 5.0, 21, 70, 50, 101],
+            ['second', 'C', 5.0, 24, 70, 50, 2],
+            ['third', 'D', 5.0, 25, 70, 50, 3],
+        ], extra_columns)
+        first, second = search_book(content, 'A')
+        forecast = first['forecast']
+        self.assertEqual(forecast, second['forecast'])
+        self.assertIs(first['corrosionObserved'], True)
+        self.assertIs(second['corrosionObserved'], False)
+        self.assertIsNone(first['recordedRate'])
+        self.assertEqual(second['recordedRate'], 1000)
+        self.assertEqual(forecast['rate'], 2)
+        self.assertEqual(forecast['referenceRates'], (1, 2, 3))
+        self.assertIsNone(forecast['limit'])
+        self.assertIsNone(forecast['result']['crossing_date'])
+        for horizon in forecast['result']['scenarios']:
+            self.assertIsNone(horizon['days_to_limit'])
+            self.assertIsNone(horizon['reaches_limit_by_horizon_under_assumptions'])
+            self.assertIsNone(horizon['probability_reaching_limit_by_horizon'])
+        self.assertAlmostEqual(forecast['result']['scenarios'][0]['wall_at_horizon_mm'], 6 - 2 * 90 / 365)
+
+    def test_zero_thinning_rate_preserves_wall_thickness(self):
+        forecast = automatic_scenario(6, (0, 0, 3))
+        self.assertEqual(forecast['rate'], 0)
+        self.assertEqual(forecast['result']['scenarios'][-1]['wall_at_horizon_mm'], 6)
 
     def test_sparse_oversized_sheet_is_rejected(self):
         original = book([['N_1', 'C04_1', 6.1]])

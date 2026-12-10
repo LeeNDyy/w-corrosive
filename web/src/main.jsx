@@ -1,39 +1,274 @@
-import React, {useState} from 'react';
-import {createRoot} from 'react-dom/client';
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import PipeScene from './PipeScene.jsx';
+import BusinessPage from './BusinessPage.jsx';
+import PipePicker from './PipePicker.jsx';
+import ThicknessChart from './ThicknessChart.jsx';
+import { formatNumber, wallAt } from './scenario.js';
 import './style.css';
+import './descent.css';
 
-const fmt = (n, digits=2) => Number(n).toLocaleString('ru-RU', {maximumFractionDigits: digits});
-const Icon = () => <svg viewBox="0 0 24 24" fill="none"><path d="M4 18V6m0 12h16M7 14l4-4 3 2 5-6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
-async function request(path, body, type) {
- const response = await fetch(path, {method:'POST', headers:{'Content-Type':type}, body});
- const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Ошибка запроса'); return data;
+const pages = [
+  { route: 'home', title: 'Главная' },
+  { route: 'upload', title: 'Загрузка' },
+  { route: 'pipes', title: 'Трубы' },
+  { route: 'analysis', title: 'Аналитика' },
+  { route: 'business', title: 'Бизнес-эффект' },
+];
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const routeFromHash = () => pages.find(page => `#${page.route}` === window.location.hash)?.route;
+
+async function post(path, body, contentType) {
+  let response;
+  try {
+    response = await fetch(path, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+  } catch {
+    throw new Error('Сервер недоступен. Проверьте запуск локального прототипа.');
+  }
+  if (!response.headers.get('Content-Type')?.includes('application/json')) {
+    throw new Error('Сервер не вернул данные. Откройте веб-прототип через локальный сервер Python.');
+  }
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Запрос не выполнен.');
+  return data;
 }
-function Chart({current, limit, rate}) {
- const [active,setActive]=useState(null);
- const W=900,H=335,L=66,R=30,T=22,B=50, max=Math.max(current,limit)*1.12, x=d=>L+d/365*(W-L-R), y=v=>T+(max-v)/max*(H-T-B), value=d=>Math.max(0,current-rate*d/365);
- const crossing=current<=limit?0:rate>0?(current-limit)*365/rate:Infinity, zero=rate>0?current*365/rate:Infinity;
- const days=[0,90,180,365], points=[0,...[crossing,zero].filter(d=>d>0&&d<365),365].sort((a,b)=>a-b);
- const blueEnd=Math.max(0,Math.min(365,crossing));
- const line=(start,end)=>points.filter(d=>d>start&&d<end).reduce((a,d)=>[...a,d],[start]).concat(end).map(d=>`${x(d)},${y(value(d))}`).join(' ');
- return <><div className="chart-wrap"><svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label="Сценарная толщина стенки по дням. Для значений выберите точки графика клавиатурой или наведите указатель.">
- {Array.from({length:5},(_,i)=>max*i/4).map(v=><g key={v}><line x1={L} x2={W-R} y1={y(v)} y2={y(v)} className="grid"/><text x={L-14} y={y(v)+4} textAnchor="end" className="axis">{fmt(v,1)}</text></g>)}
- {days.map((d,i)=><g key={d}><line x1={x(d)} x2={x(d)} y1={T} y2={H-B} className="grid vertical"/><text x={x(d)} y={H-19} textAnchor="middle" className="axis">{['0 дней','90 дней','180 дней','365 дней'][i]}</text></g>)}
- <line x1={L} x2={W-R} y1={y(limit)} y2={y(limit)} className="threshold"/><text x={W-R-4} y={y(limit)-9} textAnchor="end" className="threshold-label">ПОРОГ {fmt(limit)} ММ</text>
- {blueEnd>0 && <polyline points={line(0,blueEnd)} className="line blue animated-line" pathLength="1"/>}{crossing<=365 && <polyline points={line(Math.max(0,crossing),365)} className="line red animated-line" pathLength="1"/>}
- {days.map(d=><circle key={d} cx={x(d)} cy={y(value(d))} r="8" fill={value(d)<=limit?'#f18a86':'#35b9e8'} stroke="#111b2b" strokeWidth="3" tabIndex="0" role="img" aria-label={`${d} дней: ${fmt(value(d))} мм`} onMouseEnter={()=>setActive(d)} onMouseLeave={()=>setActive(null)} onFocus={()=>setActive(d)} onBlur={()=>setActive(null)}/>)}
- </svg></div><p className="chart-readout" aria-live="polite">{active===null?'Наведите на точку или выберите её клавишей Tab.':`${active} дней: ${fmt(value(active))} мм`}</p></>;
+
+function Navigation({ route, atTop }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  return (
+    <div className="nav-shell" data-at-top={atTop} data-menu-open={menuOpen}>
+      <button className="nav-toggle" type="button" aria-controls="site-navigation" aria-expanded={menuOpen}
+        onClick={() => setMenuOpen(open => !open)}>Разделы</button>
+      <header className="topbar" id="site-navigation">
+        <a className="brand" href="#home" aria-label="НКТ Прогноз. Главная" onClick={() => setMenuOpen(false)}>
+          <span className="brand-mark" aria-hidden="true"><i /></span>
+          <span>НКТ · Прогноз</span>
+        </a>
+        <nav className="navigation" aria-label="Разделы сайта">
+          {pages.map(page => (
+            <a href={`#${page.route}`} key={page.route} aria-current={page.route === route ? 'location' : undefined}
+              onClick={() => setMenuOpen(false)}>{page.title}</a>
+          ))}
+        </nav>
+        <span className="local-status"><i className="signal" /> Локальный прототип</span>
+      </header>
+    </div>
+  );
 }
-function App(){
- const [well,setWell]=useState(''), [file,setFile]=useState(null), [records,setRecords]=useState(null), [selected,setSelected]=useState(''), [result,setResult]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false);
- const [limit,setLimit]=useState(''), [rate,setRate]=useState(''), [startDate,setStartDate]=useState('');
- const row=records?.find(r=>String(r.row)===selected);
- async function search(e){e.preventDefault(); setError(''); setRecords(null); setSelected(''); setResult(null); setBusy(true); try {const data=await request(`/api/search?well=${encodeURIComponent(well.trim())}`,file,'application/octet-stream'); setRecords(data.records); if(data.records.length===1)setSelected(String(data.records[0].row));}catch(e){setError(e.message)}finally{setBusy(false)}}
- async function calculate(e){e.preventDefault(); setError(''); setResult(null); setBusy(true); try {setResult(await request('/api/scenario',JSON.stringify({current:row.thickness,limit,rate,date:startDate}),'application/json'));}catch(e){setError(e.message)}finally{setBusy(false)}}
- function reset(){setRecords(null);setResult(null);setSelected('');setError('');setLimit('');setRate('');setStartDate('')}
- return <><header className="topbar"><div className="brand"><div className="brand-icon"><Icon/></div><div><b>НКТ · Прогноз</b><span>ЛОКАЛЬНЫЙ ПРОТОТИП</span></div></div><div className="header-right"><span className="status-dot"/>Локальная обработка</div></header><main><div className="page-top"><div className="eyebrow"><span/> АНАЛИЗ СОСТОЯНИЯ НКТ</div><h1>{records?'Данные скважины':'Прогнозирование коррозии НКТ'}</h1><p>Толщина из книги и сценарий равномерного утонения</p>{records&&<button className="secondary" disabled={busy} onClick={reset}>← Изменить скважину</button>}</div>
- {!records ? <section className="card well-card"><div className="file-symbol" aria-hidden="true">▤<small>.XLSX</small></div><div className="dropzone"><strong>{file?.name || 'Выберите файл Excel'}</strong><span>Книга обрабатывается локально и не сохраняется сервером</span><label className="file-button">Выбрать файл<input type="file" disabled={busy} accept=".xlsx" onChange={e=>setFile(e.target.files?.[0] || null)}/></label><small>Максимальный размер — 20 МБ</small></div><div className="divider"><span>ПОИСК В КНИГЕ</span></div><form onSubmit={search}><label className="field" htmlFor="well">Код скважины</label><input id="well" disabled={busy} className="well-input" value={well} onChange={e=>setWell(e.target.value)} placeholder="Например, C04_3126" required/><div className="notice">Поиск выполняется только по загруженной книге и точному коду скважины.</div><button className="primary" disabled={!well.trim()||!file||busy}>{busy?'Поиск…':'Найти скважину →'}</button></form></section> : <><div className="result-context"><div><span>КОД СКВАЖИНЫ</span><b>{well}</b></div><div className="scenario-badge"><span/> Данные из книги</div></div>{records.length===0 ? <div className="notice">По этому коду записей не найдено. Проверьте код и книгу.</div> : <><section className="card details"><label className="field" htmlFor="record">Выберите запись {records.length>1&&`(найдено: ${records.length})`}</label><select className="well-input" id="record" disabled={busy} value={selected} onChange={e=>{setSelected(e.target.value);setResult(null);setError('')}}><option value="">Выберите запись</option>{records.map(r=><option key={r.row} value={r.row}>Код {r.record} · строка {r.row} · толщина {r.thickness===null?(r.raw||'нет данных'):`${fmt(r.thickness)} мм`}</option>)}</select>{row&&<><h2>Толщина из таблицы: {row.thickness===null?'не определена':`${fmt(row.thickness)} мм`}</h2><p className="muted">Это характеристика НКТ и она может быть паспортной толщиной, а не текущим измерением. Дата и место измерения не подтверждены.</p>{row.thickness===null&&<div className="notice">Значение «{row.raw||'пусто'}» не задаёт одну числовую толщину. Сценарий для этой записи недоступен.</div>}</>}</section>{row?.thickness!==null&&row&&<section className="card details scenario-form"><div className="section-label">УСЛОВНЫЙ РАСЧЁТ</div><h2>Задайте параметры сценария</h2><p className="muted">Принимаем толщину из таблицы за начальную только для сценария. Укажите порог и постоянную скорость из своих данных; книга не подтверждает их для прогноза.</p><form onSubmit={calculate} className="scenario-fields"><label>Порог толщины, мм<input className="well-input" type="number" min="0.001" step="any" required disabled={busy} value={limit} onChange={e=>{setLimit(e.target.value);setResult(null)}}/></label><label>Скорость утонения, мм/год<input className="well-input" type="number" min="0" step="any" required disabled={busy} value={rate} onChange={e=>{setRate(e.target.value);setResult(null)}}/></label><label>Начальная дата сценария (необязательно)<input className="well-input" type="date" disabled={busy} value={startDate} onChange={e=>{setStartDate(e.target.value);setResult(null)}}/></label><button className="primary" disabled={busy}>{busy?'Расчёт…':'Рассчитать сценарий'}</button></form></section>}</>}</>}
- {error&&<div className="notice error" role="alert">{error}</div>}
- {result&&row&&<><div className="notice result-notice">Сценарий при постоянной скорости, а не проверенный прогноз. Порог задаётся пользователем и не равен автоматически отказу или сквозному отверстию. Время начала коррозии и дата отказа по исходной книге неизвестны.</div><section className="card graph-card"><div className="graph-heading"><div><div className="section-label">СЦЕНАРНАЯ ДИНАМИКА</div><h2>Толщина стенки во времени</h2><p className="muted">Толщина, мм · время от начала сценария, сут</p></div><div className="legend"><span><i className="green"/> Выше порога</span><span><i className="coral"/> На уровне и ниже порога</span></div></div><Chart current={row.thickness} limit={Number(limit)} rate={Number(rate)}/><div className="horizons">{result.scenarios.map(s=><div key={s.horizon_days}><span>{s.horizon_days} СУТОК</span><b className={s.reaches_limit_by_horizon_under_assumptions?'danger':''}>{fmt(s.wall_at_horizon_mm)} <small>мм</small></b><em>{s.reaches_limit_by_horizon_under_assumptions?'На уровне или ниже порога':'Выше порога'}</em></div>)}</div></section><div className="details-grid"><section className="card details"><div className="section-label">СРОК ДО ПОРОГА</div><h2>{result.scenarios[0].days_to_limit===null?'При нулевой скорости порог не достигается':`${fmt(result.scenarios[0].days_to_limit,1)} сут`}</h2>{startDate&&result.scenarios[0].days_to_limit!==null&&<p className="muted">Расчётная дата относительно {startDate}: {result.crossing_date||'вне поддерживаемого диапазона'}. Округление до календарного дня.</p>}<p className="muted">Если исходная толщина уже на уровне порога или ниже, срок равен нулю.</p></section><section className="card explanation"><div className="section-label">ДОПУЩЕНИЯ</div><h2>Как читать результат</h2><div className="formula">S(t) = max(0, S₀ − v × t / 365)</div><p>S₀ = {fmt(row.thickness)} мм, порог = {fmt(limit)} мм, скорость = {fmt(rate)} мм/год.</p><p className="limitation">Модель не учитывает локальные повреждения и изменение условий. Числа описывают введённый сценарий, а не фактическую дату повреждения.</p></section></div></>}
- <footer><span>ПРОТОТИП СИСТЕМЫ · ОЦЕНКА НОСИТ ВСПОМОГАТЕЛЬНЫЙ ХАРАКТЕР</span><span>Обработка книги локально</span></footer></main></>;
+
+function PageTitle({ title, description, children }) {
+  return (
+    <div className="page-heading">
+      <div>
+        <h1>{title}</h1>
+        <p className="page-description">{description}</p>
+      </div>
+      {children}
+    </div>
+  );
 }
-createRoot(document.getElementById('root')).render(<App/>);
+
+function UploadPage({ file, selectFile, loadCatalog, busy, error, record }) {
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef(null);
+  const facts = record && [
+    ['Труба / запись', record.record], ['Скважина', record.well], ['Месторождение', record.field],
+    ['Диаметр НКТ, мм', record.diameter], ['Толщина из XLSX', record.thickness == null ? record.raw : `${formatNumber(record.thickness)} мм`],
+    ['Марка стали', record.steel], ['Глубина скважины, м', record.depth], ['Текущая наработка, сут.', record.operatingDays],
+  ];
+
+  return (
+    <div className="workspace upload-page">
+      <PageTitle title="Данные скважины" description="Загрузите XLSX, затем выберите запись трубы." />
+      <form className="panel upload-form" onSubmit={loadCatalog}>
+        <div className="dropzone" data-dragging={dragging}
+          onDragOver={event => {
+            event.preventDefault();
+            if (!busy) setDragging(true);
+          }}
+          onDragLeave={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+          }}
+          onDrop={event => {
+            event.preventDefault();
+            setDragging(false);
+            if (!busy && event.dataTransfer.files.length) selectFile(event.dataTransfer.files[0]);
+          }}>
+          <div className="document-icon" aria-hidden="true">.XLSX</div>
+          <strong>{file ? file.name : 'Перетащите файл сюда'}</strong>
+          <span>{file ? `${formatNumber(file.size / 1024, 0)} КБ · XLSX` : 'Excel .xlsx · до 20 МБ'}</span>
+          <input ref={fileInput} type="file" id="xlsx-file" accept=".xlsx" className="visually-hidden"
+            tabIndex={-1} aria-label="Файл Excel" disabled={busy}
+            onChange={event => {
+              if (event.target.files?.[0]) selectFile(event.target.files[0]);
+              event.target.value = '';
+            }} />
+          <button type="button" className="button secondary" onClick={() => fileInput.current?.click()} disabled={busy}>
+            {file ? 'Заменить файл' : 'Загрузить датасет'}
+          </button>
+        </div>
+        {error && <p className="message error" role="alert">{error}</p>}
+        <button type="submit" className="button primary wide" disabled={!file || busy}>
+          {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список труб'} <span aria-hidden="true">→</span>
+        </button>
+      </form>
+      {facts && (
+        <section className="panel pipe-facts" aria-label="Характеристики выбранной трубы">
+          <h2>Выбранная труба</h2>
+          <dl className="forecast-facts">
+            {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Нет данных'}</dd></div>)}
+          </dl>
+          <a className="text-button" href="#pipes">К выбору трубы <span aria-hidden="true">↓</span></a>
+        </section>
+      )}
+      <p className="workspace-note upload-note">Файл обрабатывается локально.</p>
+    </div>
+  );
+}
+
+function AnalyticsPage({ records, record }) {
+  const scenario = record?.forecast;
+  const observed = record?.corrosionObserved;
+  const corrosion = observed === true ? 'Обнаружена' : observed === false ? 'Не обнаружена' : 'Нет данных';
+  return (
+    <div className="workspace analytics-workspace">
+      <PageTitle title="Толщина во времени"
+        description={record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Выберите трубу из загруженной книги XLSX.'}>
+        {record && <a className="button secondary" href="#pipes">К выбору трубы <span aria-hidden="true">↑</span></a>}
+      </PageTitle>
+      {scenario ? <ThicknessChart key={record.row} scenario={scenario} /> : (
+        <section className="panel empty-plot">
+          <div className="empty-plot-icon" aria-hidden="true"><i /><i /><i /></div>
+          <h2>График утонения</h2>
+          <p>{!records ? 'График строится по данным скважины из XLSX.' :
+            !record ? 'Выберите запись скважины.' : record.thickness === null ?
+              'В записи нет однозначной числовой толщины стенки.' :
+              'В книге недостаточно сопоставимых скважин с записанной скоростью утонения.'}</p>
+          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору трубы' : 'К загрузке'} <span aria-hidden="true">↑</span></a>}
+        </section>
+      )}
+      {record && (
+        <section className="panel forecast-summary" aria-label="Данные и пределы расчёта">
+          <dl className="forecast-facts">
+            <div><dt>Толщина из XLSX</dt><dd>{record.thickness === null ? 'Нет числового значения' : `${formatNumber(record.thickness)} мм`}</dd></div>
+            <div><dt>Коррозия по записи</dt><dd>{corrosion}</dd><small>Дата начала неизвестна</small></div>
+            <div><dt>Расчётная скорость утонения</dt><dd>{scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Недостаточно данных'}</dd>
+              {scenario && <small>Медиана · {scenario.referenceRates.length} скважин-аналогов</small>}
+            </div>
+            {record.recordedRate != null && <div><dt>Записанная скорость в XLSX</dt><dd>{formatNumber(record.recordedRate)} мм/год</dd></div>}
+            <div><dt>Допустимый минимум стенки</dt><dd>В XLSX не задан</dd></div>
+            <div><dt>Дата и риск отказа</dt><dd>По XLSX не определяются</dd></div>
+          </dl>
+        </section>
+      )}
+      {scenario && (
+        <details className="panel forecast-example">
+          <summary>Числовой пример для этой записи</summary>
+          <p>Остаточная толщина равна исходной толщине минус потеря металла за выбранный период. Скорость считаем постоянной. Значение толщины ограничено нулём.</p>
+          <p>Через 30 суток · <strong>max(0, {formatNumber(scenario.current)} − {formatNumber(scenario.rate, 4)} × 30 / 365)
+            ≈ {formatNumber(wallAt(scenario, 30))} мм</strong>.</p>
+          <p>Скорости {scenario.referenceRates.length} аналогов из XLSX, мм/год · {[...scenario.referenceRates].sort((a, b) => a - b).map(rate => formatNumber(rate, 4)).join(' / ')}.</p>
+        </details>
+      )}
+      <div className="analysis-notes">
+        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Дата замера и инженерный минимум в книге отсутствуют.</p>}
+        {record && <a className="text-button" href="#business">Сравнить затраты <span aria-hidden="true">↓</span></a>}
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  const [route, setRoute] = useState(() => routeFromHash() ?? 'home');
+  const [atTop, setAtTop] = useState(() => !routeFromHash() || routeFromHash() === 'home');
+  const [file, setFile] = useState(null);
+  const [records, setRecords] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const record = records?.find(item => item.row === selected);
+
+  useEffect(() => {
+    const stages = pages.map(({ route }) => document.getElementById(route));
+    let frame;
+    function updateRoute() {
+      frame = undefined;
+      setAtTop(window.scrollY <= 16);
+      const current = stages.findLast(stage => stage.getBoundingClientRect().top <= window.innerHeight * .27);
+      setRoute(current?.id ?? 'home');
+    }
+    function queueUpdate() {
+      if (frame === undefined) frame = requestAnimationFrame(updateRoute);
+    }
+    function focusStage() {
+      document.getElementById(routeFromHash())?.focus({ preventScroll: true });
+      queueUpdate();
+    }
+    const initial = document.getElementById(routeFromHash());
+    const initialFrame = requestAnimationFrame(() => initial?.scrollIntoView({ behavior: 'instant' }));
+    window.addEventListener('scroll', queueUpdate, { passive: true });
+    window.addEventListener('resize', queueUpdate);
+    window.addEventListener('hashchange', focusStage);
+    updateRoute();
+    return () => {
+      cancelAnimationFrame(initialFrame);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', queueUpdate);
+      window.removeEventListener('resize', queueUpdate);
+      window.removeEventListener('hashchange', focusStage);
+    };
+  }, []);
+
+  function selectFile(nextFile) {
+    if (!nextFile.name.toLowerCase().endsWith('.xlsx') || nextFile.size === 0 || nextFile.size > MAX_FILE_BYTES) {
+      setError('Выберите непустой файл .xlsx размером до 20 МБ.');
+      return;
+    }
+    setFile(nextFile);
+    setError('');
+  }
+
+  async function loadCatalog(event) {
+    event.preventDefault();
+    if (busy || !file) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { records: loaded } = await post('/api/catalog', file, 'application/octet-stream');
+      if (!loaded.length) throw new Error('В загруженной книге нет записей труб.');
+      setRecords(loaded);
+      setSelected(loaded.length === 1 ? loaded[0].row : null);
+      if (routeFromHash() === 'pipes') document.getElementById('pipes').scrollIntoView();
+      else window.location.hash = 'pipes';
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <a className="skip-link" href="#upload">К загрузке датасета</a>
+      <Navigation {...{ route, atTop }} />
+      <PipeScene route={route}>
+        <section id="upload" className="depth-stage intake-stage" aria-label="Данные скважины" tabIndex={-1}>
+          <UploadPage {...{ file, selectFile, loadCatalog, busy, error, record }} />
+        </section>
+        <div className="depth-bridge formation-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
+        <section id="pipes" className="depth-stage analysis-stage" aria-label="Выбор трубы" tabIndex={-1}>
+          <PipePicker key={file?.name} {...{ records, record }} selectRecord={setSelected} />
+        </section>
+        <section id="analysis" className="depth-stage analysis-stage" aria-label="Аналитика скважины" tabIndex={-1}>
+          <AnalyticsPage {...{ records, record }} />
+        </section>
+        <div className="depth-bridge deep-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
+        <section id="business" className="depth-stage economics-stage" aria-label="Бизнес-эффект" tabIndex={-1}>
+          <BusinessPage {...{ records, record }} />
+        </section>
+      </PipeScene>
+    </>
+  );
+}
+
+createRoot(document.getElementById('root')).render(<App />);

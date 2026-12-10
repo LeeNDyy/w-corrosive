@@ -4,16 +4,17 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 import re
-from math import isfinite
 from pathlib import Path
+from statistics import median
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile, BadZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.cell import column_index_from_string
 from openpyxl.xml.functions import iterparse
-from .analysis import InputError, WELL
+from .analysis import FIELD, InputError, TARGET, WELL
 from .thinning import thinning_scenario
+from .well_rate import LIQUID_RATE, WATER_CUT, ReferenceRates, numeric_cell
 
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_UNPACKED = 100 * 1024 * 1024
@@ -21,6 +22,7 @@ MAX_ROWS = 10000
 MAX_COLUMNS = 200
 WALL = 'Толщина стенки НКТ, мм'
 RECORD = '№'
+HORIZONS = (90, 180, 365)
 
 
 def validate_sheet_xml(archive):
@@ -54,8 +56,8 @@ def validate_sheet_xml(archive):
                 element.clear()
 
 
-def search_book(content, well):
-    if not well.strip():
+def search_book(content, well=None):
+    if well is not None and not (well := well.strip()):
         raise InputError('Укажите код скважины')
     try:
         with ZipFile(BytesIO(content)) as archive:
@@ -74,21 +76,51 @@ def search_book(content, well):
             if any(headers.count(name) != 1 for name in (RECORD, WELL, WALL)):
                 raise InputError('Нужны уникальные столбцы «№», «Cкважина» и «Толщина стенки НКТ, мм»')
             i, w, t = (headers.index(name) for name in (RECORD, WELL, WALL))
-            result = []
+            liquid_column, water_column, corrosion_column = (
+                headers.index(name) if headers.count(name) == 1 else None
+                for name in (LIQUID_RATE, WATER_CUT, TARGET)
+            )
+            extra_columns = {key: headers.index(name) for key, name in (
+                ('field', FIELD), ('diameter', 'Диаметр НКТ'), ('steel', 'марка стали'),
+                ('depth', 'Глубина скважины, м'), ('operatingDays', 'ННО текущ., сут'),
+                ('failureCount', 'Отказы за весь период, кол-во'),
+            ) if headers.count(name) == 1}
+            references = ReferenceRates(headers)
+            matches = []
             for row_number, row in enumerate(rows, 2):
-                if len(row) <= max(i, w, t) or str(row[w]).strip() != well.strip():
+                code = str(row[w]).strip() if row[w] is not None else ''
+                references.add(code, row)
+                if (well is not None and code != well) or (not code and row[i] is None):
                     continue
                 raw = row[t]
-                value = None
-                if not isinstance(raw, bool):
-                    try:
-                        value = float(str(raw).strip().replace(',', '.'))
-                        if not isfinite(value) or value <= 0:
-                            value = None
-                    except (ValueError, TypeError):
-                        pass
-                result.append({'row': row_number, 'record': str(row[i]) if row[i] is not None else 'не указан',
-                               'thickness': value, 'raw': str(raw) if raw is not None else ''})
+                value = numeric_cell(raw)
+                liquid_rate = numeric_cell(row[liquid_column]) if liquid_column is not None else None
+                water_cut = numeric_cell(row[water_column]) if water_column is not None else None
+                corrosion = numeric_cell(row[corrosion_column]) if corrosion_column is not None else None
+                item = {'row': row_number, 'record': str(row[i]) if row[i] is not None else 'не указан',
+                               'well': code,
+                               'thickness': value if value is not None and value > 0 else None,
+                               'raw': str(raw) if raw is not None else '',
+                               'liquidRate': liquid_rate if liquid_rate is not None and liquid_rate >= 0 else None,
+                               'waterCut': water_cut if water_cut is not None and 0 <= water_cut <= 100 else None,
+                               'corrosionObserved': bool(corrosion) if corrosion in (0, 1) else None,
+                               'recordedRate': references.recorded_rate(row)}
+                for key, column in extra_columns.items():
+                    item[key] = str(row[column]).strip() if row[column] is not None else None
+                matches.append((item, references.values(row)))
+            reference_wells = {code for code, _, _ in references.rows}
+            scales_by_well = {None: references.scales()} if matches else {}
+            result = []
+            for item, features in matches:
+                rates = ()
+                code = item['well']
+                if code and item['thickness'] is not None:
+                    key = code if code in reference_wells else None
+                    if key not in scales_by_well:
+                        scales_by_well[key] = references.scales(key)
+                    rates = references.nearby_rates(features, scales_by_well[key], code)
+                item['forecast'] = automatic_scenario(item['thickness'], rates)
+                result.append(item)
             return result
         finally:
             book.close()
@@ -98,12 +130,21 @@ def search_book(content, well):
         raise InputError('Не удалось прочитать книгу XLSX. Проверьте формат и содержимое файла') from exc
 
 
+def automatic_scenario(thickness, rates):
+    if thickness is None or not rates:
+        return None
+    rate = median(rates)
+    results = [thinning_scenario(thickness, None, rate, days) for days in HORIZONS]
+    return {'current': thickness, 'rate': rate, 'limit': None, 'referenceRates': rates,
+            'result': {'scenarios': results, 'crossing_date': None}}
+
+
 def scenario(payload):
     if not isinstance(payload, dict):
         raise InputError('Ожидается объект с параметрами расчёта')
     try:
         current, limit, rate = (float(payload[k]) for k in ('current', 'limit', 'rate'))
-        results = [thinning_scenario(current, limit, rate, days) for days in (90, 180, 365)]
+        results = [thinning_scenario(current, limit, rate, days) for days in HORIZONS]
         crossing = results[0]['days_to_limit']
         crossing_date = None
         if payload.get('date'):
@@ -119,6 +160,8 @@ def scenario(payload):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.webp': 'image/webp'}
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(Path(__file__).resolve().parent.parent / 'web' / 'dist'), **kwargs)
 
@@ -138,10 +181,11 @@ class Handler(SimpleHTTPRequestHandler):
                 raise InputError('Размер запроса должен быть от 1 байта до 20 МБ')
             content = self.rfile.read(size)
             path = urlsplit(self.path)
-            if path.path == '/api/search':
+            if path.path in ('/api/search', '/api/catalog'):
                 if self.headers.get_content_type() != 'application/octet-stream':
                     raise InputError('Ожидается файл XLSX')
-                result = {'records': search_book(content, parse_qs(path.query).get('well', [''])[0])}
+                well = parse_qs(path.query).get('well', [''])[0] if path.path == '/api/search' else None
+                result = {'records': search_book(content, well)}
             elif path.path == '/api/scenario':
                 if self.headers.get_content_type() != 'application/json':
                     raise InputError('Ожидаются параметры расчёта')
