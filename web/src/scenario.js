@@ -8,6 +8,8 @@ export const formatNumber = (value, digits = 2) => new Intl.NumberFormat('ru-RU'
   maximumFractionDigits: digits,
 }).format(value);
 
+export const corrosionLabel = observed => observed == null ? 'Нет данных' : observed ? 'Да' : 'Нет';
+
 export const wallAt = ({ current, rate }, days) => Math.max(0, current - rate * (days / 365));
 
 export const wallRangeAt = ({ current, referenceRates }, days) => [

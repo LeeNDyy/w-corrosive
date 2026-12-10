@@ -7,19 +7,9 @@ const stageLabels = { home: 'началу', upload: 'загрузке датас
 const nextStop = stage => stops[(stops.indexOf(stage) + 1) % stops.length];
 
 export default function PipeScene({ route, children }) {
-  const [oilVisible, setOilVisible] = useState(false);
   const [assetLoaded, setAssetLoaded] = useState(false);
   const landing = useRef(null);
   const surface = useRef(null);
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setOilVisible(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setOilVisible(true), 390);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     const root = landing.current;
@@ -67,9 +57,9 @@ export default function PipeScene({ route, children }) {
 
   return (
     <main className="landing" ref={landing} id="main-content" tabIndex={-1}>
-      <section ref={surface} id="home" tabIndex={-1} className={`hero ${oilVisible ? 'hero-oil-visible' : ''}`}
+      <section ref={surface} id="home" tabIndex={-1} className="hero" data-steel-ready={assetLoaded}
         aria-label="Интерактивная сцена с трубой и выбросом нефти">
-        {oilVisible && <OilBurst />}
+        <OilBurst />
       </section>
       <a className={`pipe-link ${assetLoaded ? 'has-asset' : ''}`} href={`#${next}`} onClick={followPipe}
         aria-label={`НКТ. Перейти к ${stageLabels[next]}`}>

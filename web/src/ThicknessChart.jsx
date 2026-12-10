@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { formatNumber, HORIZONS, wallAt, wallRangeAt } from './scenario.js';
 
-const colors = { line: '#61b7eb', axis: '#a0b0c1', grid: '#303a46', range: '#d8a66e38' };
+const colors = { line: '#d3a768', axis: '#bebfb2', grid: '#393d34', range: '#75684e88' };
 const chartMargins = { left: 49, right: 23, top: 20, bottom: 36 };
 
 function stroke(ctx, x1, y1, x2, y2, color, width = 1) {
@@ -36,7 +36,7 @@ function plot(ctx, width, height, scenario, horizon, active, selectedPoint) {
     return days.map(day => [x(day), y(wallAt({ current, rate: speed }, day))]);
   }
 
-  ctx.font = '11px ui-monospace, monospace';
+  ctx.font = '12px "IBM Plex Sans", "Segoe UI", sans-serif';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
   for (let index = 0; index <= 4; index += 1) {
@@ -51,7 +51,6 @@ function plot(ctx, width, height, scenario, horizon, active, selectedPoint) {
     horizon === 180 ? [0, 45, 90, 135, 180] : [0, 30, 60, 90];
   ctx.textAlign = 'center';
   for (const day of ticks) {
-    stroke(ctx, x(day), top, x(day), floor, colors.grid);
     ctx.fillStyle = colors.axis;
     ctx.fillText(String(day), x(day), floor + 19);
   }
@@ -72,18 +71,18 @@ function plot(ctx, width, height, scenario, horizon, active, selectedPoint) {
     else ctx.lineTo(px, py);
   });
   ctx.strokeStyle = colors.line;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.5;
   ctx.stroke();
 
   const pointX = x(active);
   const pointY = y(selectedPoint);
-  stroke(ctx, pointX, top, pointX, floor, '#b8c5d278');
+  stroke(ctx, pointX, top, pointX, floor, '#bebfb26b');
   ctx.beginPath();
-  ctx.arc(pointX, pointY, 8, 0, Math.PI * 2);
-  ctx.fillStyle = '#181b20';
+  ctx.arc(pointX, pointY, 6, 0, Math.PI * 2);
+  ctx.fillStyle = '#181a17';
   ctx.fill();
   ctx.beginPath();
-  ctx.arc(pointX, pointY, 5, 0, Math.PI * 2);
+  ctx.arc(pointX, pointY, 4, 0, Math.PI * 2);
   ctx.fillStyle = colors.line;
   ctx.fill();
 }
@@ -156,8 +155,8 @@ export default function ThicknessChart({ scenario }) {
         <div>
           <h2 id="chart-title">Толщина стенки</h2>
           <div className="plot-legend">
-            <span>Толщина при медианной скорости · мм</span>
-            <span className="range-label">Диапазон по аналогам · мм</span>
+            <span>Медианная оценка, мм</span>
+            <span className="range-label">Диапазон по аналогам, мм</span>
           </div>
         </div>
         <div className="horizon-picker" role="group" aria-label="Горизонт графика">
@@ -170,7 +169,7 @@ export default function ThicknessChart({ scenario }) {
         <div className="plot-readout">
           <div className="readout-day">{day === 0 ? 'Начало сценария' : `День ${day}`}</div>
           <strong>{formatNumber(value)} <small>мм</small></strong>
-          <span className="range-label">По аналогам · {formatNumber(low)}–{formatNumber(high)} мм</span>
+          <span className="range-label">По аналогам от {formatNumber(low)} до {formatNumber(high)} мм</span>
         </div>
         <PlotCanvas scenario={scenario} horizon={horizon} active={day} value={value} onDay={setDay} />
       </div>
@@ -184,12 +183,11 @@ export default function ThicknessChart({ scenario }) {
         {scenario.result.scenarios.map((item, index) => {
           const [min, max] = wallRangeAt(scenario, item.horizon_days);
           return (
-            <button type="button" className="horizon-card" data-active={horizon === item.horizon_days}
-              key={item.horizon_days} onClick={() => selectHorizon(item.horizon_days)} aria-pressed={horizon === item.horizon_days}>
-              <span>{HORIZONS[index].label} <small>· {item.horizon_days} сут.</small></span>
+            <div className="horizon-card" data-active={horizon === item.horizon_days} key={item.horizon_days}>
+              <span>{HORIZONS[index].label}</span>
               <strong>{formatNumber(item.wall_at_horizon_mm)} <small>мм</small></strong>
-              <span>По аналогам · {formatNumber(min)}–{formatNumber(max)} мм</span>
-            </button>
+              <small>От {formatNumber(min)} до {formatNumber(max)} мм</small>
+            </div>
           );
         })}
       </div>
