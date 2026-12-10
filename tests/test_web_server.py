@@ -1,5 +1,7 @@
 import unittest
+from email.message import Message
 from io import BytesIO
+from unittest.mock import Mock, patch
 from zipfile import ZipFile, ZIP_DEFLATED
 from openpyxl import Workbook
 from nkt_agent.analysis import SPEED, TARGET, InputError
@@ -19,6 +21,46 @@ def book(rows, extra_columns=()):
 
 
 class WebTests(unittest.TestCase):
+    def test_server_bind_defaults_to_loopback_and_can_be_configured(self):
+        from nkt_agent.web_server import main
+        for environment, expected in (({}, '127.0.0.1'), ({'NKT_WEB_HOST': '0.0.0.0'}, '0.0.0.0')):
+            with self.subTest(environment=environment), patch.dict('os.environ', environment, clear=True), \
+                    patch('nkt_agent.web_server.ThreadingHTTPServer') as server:
+                main()
+                self.assertEqual(server.call_args.args[0], (expected, 8765))
+                server.return_value.serve_forever.assert_called_once()
+
+    def test_post_restricts_host_and_origin_even_with_configurable_bind(self):
+        from nkt_agent.web_server import Handler
+        cases = [
+            ('127.0.0.1:8765', 'http://127.0.0.1:8765', True),
+            ('localhost:8765', 'http://localhost:8765', True),
+            ('evil.example:8765', 'http://evil.example:8765', False),
+            ('127.0.0.1:8765', 'http://evil.example:8765', False),
+            ('127.0.0.1:8765', None, False),
+        ]
+        for host, origin, allowed in cases:
+            with self.subTest(host=host, origin=origin):
+                handler = object.__new__(Handler)
+                handler.headers = Message()
+                handler.headers['Host'] = host
+                if origin is not None:
+                    handler.headers['Origin'] = origin
+                handler.headers['Content-Length'] = '2'
+                handler.headers['Content-Type'] = 'application/json'
+                handler.rfile = BytesIO(b'{}')
+                handler.path = '/api/scenario'
+                handler.send_error = Mock()
+                handler.respond = Mock()
+                with patch('nkt_agent.web_server.scenario', return_value={}):
+                    handler.do_POST()
+                if allowed:
+                    handler.respond.assert_called_once_with(200, {})
+                    handler.send_error.assert_not_called()
+                else:
+                    handler.send_error.assert_called_once_with(403)
+                    handler.respond.assert_not_called()
+
     def test_exact_lookup_duplicates_and_non_numeric(self):
         rows = search_book(book([['N_1', 'C04_1', 6.1], ['N_2', 'C04_1', 'комб.'], ['N_3', 'C04_10', None]]), 'C04_1')
         self.assertEqual(len(rows), 2)

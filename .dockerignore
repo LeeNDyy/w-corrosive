@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!requirements-tabpfn.txt
+!nkt_agent/
+!nkt_agent/*.py
+!web/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/src/
+!web/src/**
+!web/public/
+!web/public/**

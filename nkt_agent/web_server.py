@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
+import os
 import re
 from pathlib import Path
 from statistics import median
@@ -249,7 +250,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     print('Откройте http://127.0.0.1:8765/')
-    ThreadingHTTPServer(('127.0.0.1', 8765), Handler).serve_forever()
+    ThreadingHTTPServer((os.environ.get('NKT_WEB_HOST', '127.0.0.1'), 8765), Handler).serve_forever()
 
 
 if __name__ == '__main__':

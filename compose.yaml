@@ -1,0 +1,21 @@
+services:
+  web:
+    build: .
+    user: "${NKT_UID:-10001}:${NKT_GID:-10001}"
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - type: bind
+        source: ./input-data
+        target: /app/input-data
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

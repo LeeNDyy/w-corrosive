@@ -8,3 +8,5 @@ __pycache__/
 # Локальная сборка макета интерфейса
 web/node_modules/
 web/dist/
+
+.local-models/

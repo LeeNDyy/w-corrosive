@@ -1,0 +1,9 @@
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ${NKT_MODELS_DIR:?Укажите существующий каталог весов NKT_MODELS_DIR}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
