@@ -15,8 +15,8 @@
 | [T03](tickets/T03-validation.md) | Подготовка данных и проверка | закрыт |
 | [T04](tickets/T04-classification.md) | Классификация | в работе |
 | [T05](tickets/T05-regression.md) | Регрессия | в работе |
-| [T06](tickets/T06-modeling-and-graphs.md) | Моделирование и графики | не начато |
-| [T07](tickets/T07-api-contract.md) | Контракт данных и API | не начато |
+| [T06](tickets/T06-modeling-and-graphs.md) | Моделирование и графики | в работе |
+| [T07](tickets/T07-api-contract.md) | Контракт данных и API | в работе |
 | [T08](tickets/T08-web-interface.md) | Веб-интерфейс | в работе |
 
 ## Закрытые тикеты
@@ -44,6 +44,8 @@
 - **Файлы** — [описание протокола и запуск](data-validation.md), [разбиение](../nkt_agent/validation.py), [признаки и преобразования](../nkt_agent/features.py), [тесты](../tests/test_validation.py).
 
 ## Журнал изменений
+
+- **10 декабря 2026:** [T06](tickets/T06-modeling-and-graphs.md), [T07](tickets/T07-api-contract.md), [T08](tickets/T08-web-interface.md) в работе: локальный поиск толщины и сценарный интерактивный график, тесты и ревью; пользователь приостановил разработку. Прогресс закрытия не менялся — 3/8.
 
 - **9 декабря 2026:** [T08](tickets/T08-web-interface.md): макет приведён к тёмному центрированному референсу пользователя, ввод скорости и толщины убран; результат пока демонстрационный. Сборка и ревью прошли.
 
