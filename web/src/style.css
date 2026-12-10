@@ -275,6 +275,7 @@ h1, h2, p { margin: 0; }
   gap: clamp(18px, 4vw, 68px);
 }
 .underground-copy { padding-block: 35px; text-shadow: 0 2px 9px #080604, 0 1px 3px #000; }
+.underground-copy.capabilities { grid-column: 3; }
 .underground-copy h1, .underground-copy h2 {
   color: #f0efed;
   font-size: clamp(23px, 2.2vw, 32px);

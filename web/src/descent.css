@@ -95,7 +95,7 @@ html { scroll-behavior: smooth; }
     linear-gradient(90deg, #1a120c94, #100c0856 50%, #1a120c94),
     var(--formation-image) center / cover no-repeat;
 }
-.intake-stage .upload-page { max-width: 540px; }
+.intake-stage .upload-page { width: min(100% - 32px, 820px); }
 .intake-stage .upload-form { background: #171310e8; }
 .intake-stage .dropzone { background: #221a13b8; border-color: #a67d5666; }
 .intake-stage .document-icon { background: #3a2a19; border-color: #725639; color: #f0c993; }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import PipeScene from './PipeScene.jsx';
 import BusinessPage from './BusinessPage.jsx';
@@ -11,12 +11,15 @@ import './descent.css';
 const pages = [
   { route: 'home', title: 'Главная' },
   { route: 'upload', title: 'Загрузка' },
-  { route: 'pipes', title: 'Трубы' },
+  { route: 'pipes', title: 'НКТ' },
   { route: 'analysis', title: 'Аналитика' },
   { route: 'business', title: 'Бизнес-эффект' },
 ];
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const routeFromHash = () => pages.find(page => `#${page.route}` === window.location.hash)?.route;
+
+// The URL, rather than the browser's saved pixel position, determines the initial section.
+if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
 
 async function post(path, body, contentType) {
   let response;
@@ -50,7 +53,6 @@ function Navigation({ route, atTop }) {
               onClick={() => setMenuOpen(false)}>{page.title}</a>
           ))}
         </nav>
-        <span className="local-status"><i className="signal" /> Локальный прототип</span>
       </header>
     </div>
   );
@@ -72,14 +74,14 @@ function UploadPage({ file, selectFile, loadCatalog, busy, error, record }) {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
   const facts = record && [
-    ['Труба / запись', record.record], ['Скважина', record.well], ['Месторождение', record.field],
+    ['НКТ / запись', record.record], ['Скважина', record.well], ['Месторождение', record.field],
     ['Диаметр НКТ, мм', record.diameter], ['Толщина из XLSX', record.thickness == null ? record.raw : `${formatNumber(record.thickness)} мм`],
     ['Марка стали', record.steel], ['Глубина скважины, м', record.depth], ['Текущая наработка, сут.', record.operatingDays],
   ];
 
   return (
     <div className="workspace upload-page">
-      <PageTitle title="Данные скважины" description="Загрузите XLSX, затем выберите запись трубы." />
+      <PageTitle title="Данные скважины" description="Загрузите XLSX, затем выберите запись НКТ." />
       <form className="panel upload-form" onSubmit={loadCatalog}>
         <div className="dropzone" data-dragging={dragging}
           onDragOver={event => {
@@ -109,33 +111,61 @@ function UploadPage({ file, selectFile, loadCatalog, busy, error, record }) {
         </div>
         {error && <p className="message error" role="alert">{error}</p>}
         <button type="submit" className="button primary wide" disabled={!file || busy}>
-          {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список труб'} <span aria-hidden="true">→</span>
+          {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'} <span aria-hidden="true">→</span>
         </button>
       </form>
       {facts && (
-        <section className="panel pipe-facts" aria-label="Характеристики выбранной трубы">
-          <h2>Выбранная труба</h2>
+        <section className="panel pipe-facts" aria-label="Характеристики выбранной НКТ">
+          <h2>Выбранная НКТ</h2>
           <dl className="forecast-facts">
             {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Нет данных'}</dd></div>)}
           </dl>
-          <a className="text-button" href="#pipes">К выбору трубы <span aria-hidden="true">↓</span></a>
+          <a className="text-button" href="#pipes">К выбору НКТ <span aria-hidden="true">↓</span></a>
         </section>
       )}
-      <p className="workspace-note upload-note">Файл обрабатывается локально.</p>
     </div>
   );
 }
 
-function AnalyticsPage({ records, record }) {
+function Classifier({ file, record }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true); setError(''); setResult(null);
+    try { setResult(await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream')); }
+    catch (failure) { setError(failure.message); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel forecast-summary" aria-label="Классификация TabPFN v2">
+    <h2>Классификация TabPFN v2</h2>
+    <p>Первый расчёт может занять несколько минут.</p>
+    <button className="button secondary" type="button" onClick={run} disabled={busy}>{busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}</button>
+    {error && <p className="message error" role="alert">{error}</p>}
+    {result && <div aria-live="polite">
+      <dl className="forecast-facts">
+        <div><dt>Предсказанный код</dt><dd>{result.class}</dd></div>
+        <div><dt>Оценка модели</dt><dd>{formatNumber(result.score, 4)}</dd></div>
+        <div><dt>Порог</dt><dd>{formatNumber(result.threshold, 4)}</dd></div>
+        <div><dt>Precision ≥ 95% на OOF</dt><dd>{result.target_met ? 'Достигнута при подборе' : 'Не достигнута; порог по F1'}</dd></div>
+        <div><dt>Группа скважины</dt><dd>{result.training_well_group ? 'В обучении' : 'Не найдена в обучении'}</dd></div>
+      </dl>
+      <p>Коды 0 и 1 соответствуют меткам книги; их точный смысл требует уточнения. Оценка модели не гарантирует результат и не является вероятностью отказа.</p>
+    </div>}
+  </section>;
+}
+
+function AnalyticsPage({ records, record, file }) {
   const scenario = record?.forecast;
   const observed = record?.corrosionObserved;
-  const corrosion = observed === true ? 'Обнаружена' : observed === false ? 'Не обнаружена' : 'Нет данных';
+  const corrosion = observed === true ? '1' : observed === false ? '0' : 'Нет данных';
   return (
     <div className="workspace analytics-workspace">
       <PageTitle title="Толщина во времени"
-        description={record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Выберите трубу из загруженной книги XLSX.'}>
-        {record && <a className="button secondary" href="#pipes">К выбору трубы <span aria-hidden="true">↑</span></a>}
+        description={record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Выберите НКТ из загруженной книги XLSX.'}>
+        {record && <a className="button secondary" href="#pipes">К выбору НКТ <span aria-hidden="true">↑</span></a>}
       </PageTitle>
+      {record && file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
       {scenario ? <ThicknessChart key={record.row} scenario={scenario} /> : (
         <section className="panel empty-plot">
           <div className="empty-plot-icon" aria-hidden="true"><i /><i /><i /></div>
@@ -144,14 +174,14 @@ function AnalyticsPage({ records, record }) {
             !record ? 'Выберите запись скважины.' : record.thickness === null ?
               'В записи нет однозначной числовой толщины стенки.' :
               'В книге недостаточно сопоставимых скважин с записанной скоростью утонения.'}</p>
-          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору трубы' : 'К загрузке'} <span aria-hidden="true">↑</span></a>}
+          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'} <span aria-hidden="true">↑</span></a>}
         </section>
       )}
       {record && (
         <section className="panel forecast-summary" aria-label="Данные и пределы расчёта">
           <dl className="forecast-facts">
             <div><dt>Толщина из XLSX</dt><dd>{record.thickness === null ? 'Нет числового значения' : `${formatNumber(record.thickness)} мм`}</dd></div>
-            <div><dt>Коррозия по записи</dt><dd>{corrosion}</dd><small>Дата начала неизвестна</small></div>
+            <div><dt>Код в XLSX</dt><dd>{corrosion}</dd><small>Смысл кода и время осмотра требуют уточнения</small></div>
             <div><dt>Расчётная скорость утонения</dt><dd>{scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Недостаточно данных'}</dd>
               {scenario && <small>Медиана · {scenario.referenceRates.length} скважин-аналогов</small>}
             </div>
@@ -171,7 +201,7 @@ function AnalyticsPage({ records, record }) {
         </details>
       )}
       <div className="analysis-notes">
-        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Дата замера и инженерный минимум в книге отсутствуют.</p>}
+        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Толщина может быть паспортной. Скорости аналогов — целевые значения книги, которые воспроизводят отношение толщины к наработке; это замещающая оценка скорости, а не проверенный прогноз. Дата замера и инженерный минимум в книге отсутствуют.</p>}
         {record && <a className="text-button" href="#business">Сравнить затраты <span aria-hidden="true">↓</span></a>}
       </div>
     </div>
@@ -188,34 +218,83 @@ function App() {
   const [error, setError] = useState('');
   const record = records?.find(item => item.row === selected);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const stages = pages.map(({ route }) => document.getElementById(route));
     let frame;
+    let settleTimer;
+    let navigating = false;
+
     function updateRoute() {
       frame = undefined;
       setAtTop(window.scrollY <= 16);
       const current = stages.findLast(stage => stage.getBoundingClientRect().top <= window.innerHeight * .27);
-      setRoute(current?.id ?? 'home');
+      const active = current?.id ?? 'home';
+      setRoute(active);
+      if (!navigating && routeFromHash() !== active) {
+        window.history.replaceState(window.history.state, '', `#${active}`);
+      }
     }
     function queueUpdate() {
       if (frame === undefined) frame = requestAnimationFrame(updateRoute);
+      if (navigating) {
+        clearTimeout(settleTimer);
+        settleTimer = window.setTimeout(() => { navigating = false; }, 180);
+      }
     }
-    function focusStage() {
-      document.getElementById(routeFromHash())?.focus({ preventScroll: true });
+    function goToRoute({ focus = false, instant = false } = {}) {
+      const destination = routeFromHash() ?? 'home';
+      const stage = document.getElementById(destination);
+      navigating = true;
+      clearTimeout(settleTimer);
+      if (focus) stage.focus({ preventScroll: true });
+      stage.scrollIntoView({ behavior: instant ? 'instant' : 'auto' });
+      setRoute(destination);
       queueUpdate();
     }
-    const initial = document.getElementById(routeFromHash());
-    const initialFrame = requestAnimationFrame(() => initial?.scrollIntoView({ behavior: 'instant' }));
+    function followAnchor(event) {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const anchor = event.target.closest('a[href^="#"]');
+      const destination = anchor?.getAttribute('href')?.slice(1);
+      if (!pages.some(page => page.route === destination)) return;
+      event.preventDefault();
+      if (window.location.hash !== `#${destination}`) window.history.pushState(null, '', `#${destination}`);
+      goToRoute({ focus: true });
+    }
+    function cancelNavigation() {
+      navigating = false;
+      clearTimeout(settleTimer);
+    }
+    function onKeyDown(event) {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) cancelNavigation();
+    }
+    function onHistory() { goToRoute({ instant: true }); }
+    function onPageShow(event) { if (event.persisted) goToRoute({ instant: true }); }
+
+    // Run before paint and again on the next frame, after layout has settled.
+    goToRoute({ instant: true });
+    const initialFrame = requestAnimationFrame(() => goToRoute({ instant: true }));
     window.addEventListener('scroll', queueUpdate, { passive: true });
     window.addEventListener('resize', queueUpdate);
-    window.addEventListener('hashchange', focusStage);
-    updateRoute();
+    window.addEventListener('popstate', onHistory);
+    window.addEventListener('hashchange', onHistory);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('wheel', cancelNavigation, { passive: true });
+    window.addEventListener('touchstart', cancelNavigation, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('click', followAnchor);
     return () => {
       cancelAnimationFrame(initialFrame);
       if (frame !== undefined) cancelAnimationFrame(frame);
+      clearTimeout(settleTimer);
       window.removeEventListener('scroll', queueUpdate);
       window.removeEventListener('resize', queueUpdate);
-      window.removeEventListener('hashchange', focusStage);
+      window.removeEventListener('popstate', onHistory);
+      window.removeEventListener('hashchange', onHistory);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('wheel', cancelNavigation);
+      window.removeEventListener('touchstart', cancelNavigation);
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('click', followAnchor);
     };
   }, []);
 
@@ -225,6 +304,8 @@ function App() {
       return;
     }
     setFile(nextFile);
+    setRecords(null);
+    setSelected(null);
     setError('');
   }
 
@@ -235,7 +316,7 @@ function App() {
     setError('');
     try {
       const { records: loaded } = await post('/api/catalog', file, 'application/octet-stream');
-      if (!loaded.length) throw new Error('В загруженной книге нет записей труб.');
+      if (!loaded.length) throw new Error('В загруженной книге нет записей НКТ.');
       setRecords(loaded);
       setSelected(loaded.length === 1 ? loaded[0].row : null);
       if (routeFromHash() === 'pipes') document.getElementById('pipes').scrollIntoView();
@@ -256,11 +337,11 @@ function App() {
           <UploadPage {...{ file, selectFile, loadCatalog, busy, error, record }} />
         </section>
         <div className="depth-bridge formation-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
-        <section id="pipes" className="depth-stage analysis-stage" aria-label="Выбор трубы" tabIndex={-1}>
+        <section id="pipes" className="depth-stage analysis-stage" aria-label="Выбор НКТ" tabIndex={-1}>
           <PipePicker key={file?.name} {...{ records, record }} selectRecord={setSelected} />
         </section>
         <section id="analysis" className="depth-stage analysis-stage" aria-label="Аналитика скважины" tabIndex={-1}>
-          <AnalyticsPage {...{ records, record }} />
+          <AnalyticsPage {...{ records, record, file }} />
         </section>
         <div className="depth-bridge deep-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
         <section id="business" className="depth-stage economics-stage" aria-label="Бизнес-эффект" tabIndex={-1}>

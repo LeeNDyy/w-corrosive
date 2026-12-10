@@ -3,7 +3,7 @@ import OilBurst from './OilBurst.jsx';
 import WellCutaway, { PipeInterior } from './WellCutaway.jsx';
 
 const stops = ['home', 'upload', 'pipes', 'analysis', 'business'];
-const stageLabels = { home: 'началу', upload: 'загрузке датасета', pipes: 'выбору трубы', analysis: 'аналитике', business: 'бизнес-эффекту' };
+const stageLabels = { home: 'началу', upload: 'загрузке датасета', pipes: 'выбору НКТ', analysis: 'аналитике', business: 'бизнес-эффекту' };
 const nextStop = stage => stops[(stops.indexOf(stage) + 1) % stops.length];
 
 export default function PipeScene({ route, children }) {
@@ -72,7 +72,7 @@ export default function PipeScene({ route, children }) {
         {oilVisible && <OilBurst />}
       </section>
       <a className={`pipe-link ${assetLoaded ? 'has-asset' : ''}`} href={`#${next}`} onClick={followPipe}
-        aria-label={`Труба. Перейти к ${stageLabels[next]}`}>
+        aria-label={`НКТ. Перейти к ${stageLabels[next]}`}>
         <PipeInterior />
         <span className="pipe-shell" aria-hidden="true" />
         <img className="pipe-image" alt="" src="/nkt-steel.webp" onLoad={() => setAssetLoaded(true)} draggable={false} />

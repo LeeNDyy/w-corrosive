@@ -15,7 +15,7 @@ export default function BusinessPage({ records, record }) {
           <h1>Бизнес-эффект</h1>
           <p className="page-description">{record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Сравнение последствий своевременного обслуживания и бездействия.'}</p>
         </div>
-        <a className="button secondary" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору трубы' : 'К загрузке'} <span aria-hidden="true">↑</span></a>
+        <a className="button secondary" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'} <span aria-hidden="true">↑</span></a>
       </header>
       {record ? (
         <>
@@ -46,7 +46,7 @@ export default function BusinessPage({ records, record }) {
           </div>
           <p className="message business-status">Для расчёта экономии нужны тарифы на работы, периоды простоя и маржа добычи по скважине. Для ожидаемых затрат при бездействии также нужна оценка риска отказа.</p>
         </>
-      ) : <p className="message">Выберите трубу, чтобы увидеть производственные показатели её скважины.</p>}
+      ) : <p className="message">Выберите НКТ, чтобы увидеть производственные показатели её скважины.</p>}
     </div>
   );
 }
