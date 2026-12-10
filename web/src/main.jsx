@@ -1,7 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import PipeScene from './PipeScene.jsx';
-import BusinessPage from './BusinessPage.jsx';
 import PipePicker from './PipePicker.jsx';
 import ThicknessChart from './ThicknessChart.jsx';
 import { formatNumber, wallAt } from './scenario.js';
@@ -13,7 +12,6 @@ const pages = [
   { route: 'upload', title: 'Загрузка' },
   { route: 'pipes', title: 'НКТ' },
   { route: 'analysis', title: 'Аналитика' },
-  { route: 'business', title: 'Бизнес-эффект' },
 ];
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const routeFromHash = () => pages.find(page => `#${page.route}` === window.location.hash)?.route;
@@ -202,7 +200,6 @@ function AnalyticsPage({ records, record, file }) {
       )}
       <div className="analysis-notes">
         {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Толщина может быть паспортной. Скорости аналогов — целевые значения книги, которые воспроизводят отношение толщины к наработке; это замещающая оценка скорости, а не проверенный прогноз. Дата замера и инженерный минимум в книге отсутствуют.</p>}
-        {record && <a className="text-button" href="#business">Сравнить затраты <span aria-hidden="true">↓</span></a>}
       </div>
     </div>
   );
@@ -243,6 +240,7 @@ function App() {
     }
     function goToRoute({ focus = false, instant = false } = {}) {
       const destination = routeFromHash() ?? 'home';
+      if (window.location.hash && !routeFromHash()) window.history.replaceState(window.history.state, '', '#home');
       const stage = document.getElementById(destination);
       navigating = true;
       clearTimeout(settleTimer);
@@ -342,10 +340,6 @@ function App() {
         </section>
         <section id="analysis" className="depth-stage analysis-stage" aria-label="Аналитика скважины" tabIndex={-1}>
           <AnalyticsPage {...{ records, record, file }} />
-        </section>
-        <div className="depth-bridge deep-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
-        <section id="business" className="depth-stage economics-stage" aria-label="Бизнес-эффект" tabIndex={-1}>
-          <BusinessPage {...{ records, record }} />
         </section>
       </PipeScene>
     </>

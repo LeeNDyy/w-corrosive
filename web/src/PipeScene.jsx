@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import OilBurst from './OilBurst.jsx';
 import WellCutaway, { PipeInterior } from './WellCutaway.jsx';
 
-const stops = ['home', 'upload', 'pipes', 'analysis', 'business'];
-const stageLabels = { home: 'началу', upload: 'загрузке датасета', pipes: 'выбору НКТ', analysis: 'аналитике', business: 'бизнес-эффекту' };
+const stops = ['home', 'upload', 'pipes', 'analysis'];
+const stageLabels = { home: 'началу', upload: 'загрузке датасета', pipes: 'выбору НКТ', analysis: 'аналитике' };
 const nextStop = stage => stops[(stops.indexOf(stage) + 1) % stops.length];
 
 export default function PipeScene({ route, children }) {
