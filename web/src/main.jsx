@@ -4,7 +4,7 @@ import PipeScene from './PipeScene.jsx';
 import BusinessPage from './BusinessPage.jsx';
 import PipePicker from './PipePicker.jsx';
 import ThicknessChart from './ThicknessChart.jsx';
-import { formatNumber, wallAt } from './scenario.js';
+import { corrosionLabel, formatNumber, wallAt } from './scenario.js';
 import './style.css';
 import './descent.css';
 
@@ -26,10 +26,10 @@ async function post(path, body, contentType) {
   try {
     response = await fetch(path, { method: 'POST', headers: { 'Content-Type': contentType }, body });
   } catch {
-    throw new Error('Сервер недоступен. Проверьте запуск локального прототипа.');
+    throw new Error('Сервер недоступен. Проверьте, запущен ли локальный сервер.');
   }
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
-    throw new Error('Сервер не вернул данные. Откройте веб-прототип через локальный сервер Python.');
+    throw new Error('Сервер не вернул данные. Откройте сайт через локальный сервер Python.');
   }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Запрос не выполнен.');
@@ -44,8 +44,7 @@ function Navigation({ route, atTop }) {
         onClick={() => setMenuOpen(open => !open)}>Разделы</button>
       <header className="topbar" id="site-navigation">
         <a className="brand" href="#home" aria-label="НКТ Прогноз. Главная" onClick={() => setMenuOpen(false)}>
-          <span className="brand-mark" aria-hidden="true"><i /></span>
-          <span>НКТ · Прогноз</span>
+          Прогноз НКТ
         </a>
         <nav className="navigation" aria-label="Разделы сайта">
           {pages.map(page => (
@@ -81,46 +80,47 @@ function UploadPage({ file, selectFile, loadCatalog, busy, error, record }) {
 
   return (
     <div className="workspace upload-page">
-      <PageTitle title="Данные скважины" description="Загрузите XLSX, затем выберите запись НКТ." />
-      <form className="panel upload-form" onSubmit={loadCatalog}>
-        <div className="dropzone" data-dragging={dragging}
-          onDragOver={event => {
-            event.preventDefault();
-            if (!busy) setDragging(true);
-          }}
-          onDragLeave={event => {
-            if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
-          }}
-          onDrop={event => {
-            event.preventDefault();
-            setDragging(false);
-            if (!busy && event.dataTransfer.files.length) selectFile(event.dataTransfer.files[0]);
-          }}>
-          <div className="document-icon" aria-hidden="true">.XLSX</div>
-          <strong>{file ? file.name : 'Перетащите файл сюда'}</strong>
-          <span>{file ? `${formatNumber(file.size / 1024, 0)} КБ · XLSX` : 'Excel .xlsx · до 20 МБ'}</span>
-          <input ref={fileInput} type="file" id="xlsx-file" accept=".xlsx" className="visually-hidden"
-            tabIndex={-1} aria-label="Файл Excel" disabled={busy}
-            onChange={event => {
-              if (event.target.files?.[0]) selectFile(event.target.files[0]);
-              event.target.value = '';
-            }} />
-          <button type="button" className="button secondary" onClick={() => fileInput.current?.click()} disabled={busy}>
-            {file ? 'Заменить файл' : 'Загрузить датасет'}
-          </button>
-        </div>
-        {error && <p className="message error" role="alert">{error}</p>}
-        <button type="submit" className="button primary wide" disabled={!file || busy}>
-          {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'} <span aria-hidden="true">→</span>
-        </button>
-      </form>
+      <div className="intake-layout">
+        <PageTitle title="Данные скважины" description="Загрузите книгу Excel с данными по НКТ. После проверки откроется список труб." />
+        <form className="upload-form" onSubmit={loadCatalog} aria-label="Загрузка книги Excel">
+          <div className="dropzone" data-dragging={dragging}
+            onDragOver={event => {
+              event.preventDefault();
+              if (!busy) setDragging(true);
+            }}
+            onDragLeave={event => {
+              if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+            }}
+            onDrop={event => {
+              event.preventDefault();
+              setDragging(false);
+              if (!busy && event.dataTransfer.files.length) selectFile(event.dataTransfer.files[0]);
+            }}>
+            <strong>{file ? file.name : 'Перетащите XLSX сюда'}</strong>
+            <span>{file ? `XLSX, ${formatNumber(file.size / 1024, 0)} КБ` : 'Файл Excel (.xlsx) до 20 МБ'}</span>
+            <input ref={fileInput} type="file" id="xlsx-file" accept=".xlsx" className="visually-hidden"
+              tabIndex={-1} aria-label="Файл Excel" disabled={busy}
+              onChange={event => {
+                if (event.target.files?.[0]) selectFile(event.target.files[0]);
+                event.target.value = '';
+              }} />
+            <button type="button" className="button secondary" onClick={() => fileInput.current?.click()} disabled={busy}>
+              {file ? 'Заменить файл' : 'Выбрать файл'}
+            </button>
+          </div>
+          {error && <p className="message error" role="alert">{error}</p>}
+          {file && <button type="submit" className="button primary" disabled={busy}>
+            {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'}
+          </button>}
+        </form>
+      </div>
       {facts && (
         <section className="panel pipe-facts" aria-label="Характеристики выбранной НКТ">
           <h2>Выбранная НКТ</h2>
           <dl className="forecast-facts">
             {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Нет данных'}</dd></div>)}
           </dl>
-          <a className="text-button" href="#pipes">К выбору НКТ <span aria-hidden="true">↓</span></a>
+          <a className="text-button" href="#pipes">К выбору НКТ</a>
         </section>
       )}
     </div>
@@ -137,10 +137,14 @@ function Classifier({ file, record }) {
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
-  return <section className="panel forecast-summary" aria-label="Классификация TabPFN v2">
-    <h2>Классификация TabPFN v2</h2>
-    <p>Первый расчёт может занять несколько минут.</p>
-    <button className="button secondary" type="button" onClick={run} disabled={busy}>{busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}</button>
+  return <section className="panel classifier-panel" aria-label="Классификация TabPFN v2">
+    <header className="classifier-heading">
+      <div>
+        <h2>Классификация TabPFN v2</h2>
+        <p>Первый расчёт может занять несколько минут.</p>
+      </div>
+      <button className="button secondary" type="button" onClick={run} disabled={busy}>{busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}</button>
+    </header>
     {error && <p className="message error" role="alert">{error}</p>}
     {result && <div aria-live="polite">
       <dl className="forecast-facts">
@@ -157,33 +161,29 @@ function Classifier({ file, record }) {
 
 function AnalyticsPage({ records, record, file }) {
   const scenario = record?.forecast;
-  const observed = record?.corrosionObserved;
-  const corrosion = observed === true ? '1' : observed === false ? '0' : 'Нет данных';
   return (
     <div className="workspace analytics-workspace">
       <PageTitle title="Толщина во времени"
-        description={record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Выберите НКТ из загруженной книги XLSX.'}>
-        {record && <a className="button secondary" href="#pipes">К выбору НКТ <span aria-hidden="true">↑</span></a>}
+        description={record ? `${record.record}, скважина ${record.well || 'без кода'}` : 'Выберите НКТ из загруженной книги XLSX.'}>
+        {record && <a className="text-button heading-link" href="#pipes">К выбору НКТ</a>}
       </PageTitle>
-      {record && file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
       {scenario ? <ThicknessChart key={record.row} scenario={scenario} /> : (
         <section className="panel empty-plot">
-          <div className="empty-plot-icon" aria-hidden="true"><i /><i /><i /></div>
           <h2>График утонения</h2>
           <p>{!records ? 'График строится по данным скважины из XLSX.' :
             !record ? 'Выберите запись скважины.' : record.thickness === null ?
               'В записи нет однозначной числовой толщины стенки.' :
               'В книге недостаточно сопоставимых скважин с записанной скоростью утонения.'}</p>
-          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'} <span aria-hidden="true">↑</span></a>}
+          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'}</a>}
         </section>
       )}
       {record && (
         <section className="panel forecast-summary" aria-label="Данные и пределы расчёта">
           <dl className="forecast-facts">
             <div><dt>Толщина из XLSX</dt><dd>{record.thickness === null ? 'Нет числового значения' : `${formatNumber(record.thickness)} мм`}</dd></div>
-            <div><dt>Код в XLSX</dt><dd>{corrosion}</dd><small>Смысл кода и время осмотра требуют уточнения</small></div>
+            <div><dt>Наличие коррозии на трубе</dt><dd>{corrosionLabel(record.corrosionObserved)}</dd><small>По данным XLSX. Дата осмотра отсутствует.</small></div>
             <div><dt>Расчётная скорость утонения</dt><dd>{scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Недостаточно данных'}</dd>
-              {scenario && <small>Медиана · {scenario.referenceRates.length} скважин-аналогов</small>}
+              {scenario && <small>Медиана скоростей аналогов ({scenario.referenceRates.length})</small>}
             </div>
             {record.recordedRate != null && <div><dt>Записанная скорость в XLSX</dt><dd>{formatNumber(record.recordedRate)} мм/год</dd></div>}
             <div><dt>Допустимый минимум стенки</dt><dd>В XLSX не задан</dd></div>
@@ -195,14 +195,15 @@ function AnalyticsPage({ records, record, file }) {
         <details className="panel forecast-example">
           <summary>Числовой пример для этой записи</summary>
           <p>Остаточная толщина равна исходной толщине минус потеря металла за выбранный период. Скорость считаем постоянной. Значение толщины ограничено нулём.</p>
-          <p>Через 30 суток · <strong>max(0, {formatNumber(scenario.current)} − {formatNumber(scenario.rate, 4)} × 30 / 365)
+          <p>Через 30 суток <strong>max(0, {formatNumber(scenario.current)} − {formatNumber(scenario.rate, 4)} × 30 / 365)
             ≈ {formatNumber(wallAt(scenario, 30))} мм</strong>.</p>
-          <p>Скорости {scenario.referenceRates.length} аналогов из XLSX, мм/год · {[...scenario.referenceRates].sort((a, b) => a - b).map(rate => formatNumber(rate, 4)).join(' / ')}.</p>
+          <p>Скорости аналогов из XLSX (мм/год): {[...scenario.referenceRates].sort((a, b) => a - b).map(rate => formatNumber(rate, 4)).join(' / ')}.</p>
         </details>
       )}
+      {record && file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
       <div className="analysis-notes">
-        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Толщина может быть паспортной. Скорости аналогов — целевые значения книги, которые воспроизводят отношение толщины к наработке; это замещающая оценка скорости, а не проверенный прогноз. Дата замера и инженерный минимум в книге отсутствуют.</p>}
-        {record && <a className="text-button" href="#business">Сравнить затраты <span aria-hidden="true">↓</span></a>}
+        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из XLSX. Она может быть паспортной. Диапазон рассчитан по скоростям аналогов из книги. Эти скорости отражают отношение толщины к наработке и дают сценарную оценку. В книге нет даты замера и допустимого минимума стенки.</p>}
+        {record && <a className="text-button" href="#business">К бизнес-эффекту</a>}
       </div>
     </div>
   );

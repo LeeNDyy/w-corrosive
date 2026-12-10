@@ -13,18 +13,18 @@ export default function BusinessPage({ records, record }) {
       <header className="page-heading business-heading">
         <div>
           <h1>Бизнес-эффект</h1>
-          <p className="page-description">{record ? `${record.record} · скважина ${record.well || 'без кода'}` : 'Сравнение последствий своевременного обслуживания и бездействия.'}</p>
+          <p className="page-description">{record ? `${record.record}, скважина ${record.well || 'без кода'}` : 'Сравнение последствий своевременного обслуживания и бездействия.'}</p>
         </div>
-        <a className="button secondary" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'} <span aria-hidden="true">↑</span></a>
+        <a className="text-button heading-link" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'}</a>
       </header>
       {record ? (
         <>
           <section className="panel business-production" aria-labelledby="production">
             <h2 id="production">Производственные данные</h2>
             <dl className="forecast-facts">
+              <div className="business-oil-rate"><dt>Дебит нефти по обводнённости</dt><dd>{value(oilRate, 'м³')}</dd></div>
               <div><dt>Средний дебит жидкости</dt><dd>{value(record.liquidRate, 'м³')}</dd></div>
               <div><dt>Обводнённость</dt><dd>{value(record.waterCut, '%')}</dd></div>
-              <div><dt>Дебит нефти по обводнённости</dt><dd>{value(oilRate, 'м³')}</dd></div>
             </dl>
             <p className="workspace-note">Дебит нефти равен дебиту жидкости × (1 − обводнённость / 100). В словаре XLSX суточный период указан как типичный. Для конкретной записи его нужно подтвердить.</p>
           </section>
@@ -32,15 +32,15 @@ export default function BusinessPage({ records, record }) {
             <section className="panel" aria-labelledby="planned-scenario">
               <h2 id="planned-scenario">Своевременное обслуживание</h2>
               <ul>
-                <li>Диагностика, плановый ремонт или замена · стоимость отсутствует в XLSX</li>
-                <li>Плановый простой · продолжительность отсутствует в XLSX</li>
+                <li>В XLSX нет стоимости диагностики, планового ремонта и замены.</li>
+                <li>В XLSX нет продолжительности планового простоя.</li>
               </ul>
             </section>
             <section className="panel" aria-labelledby="failure-scenario">
               <h2 id="failure-scenario">Бездействие и возможный отказ</h2>
               <ul>
-                <li>Вероятность отказа · по XLSX не определяется</li>
-                <li>Аварийный ремонт и вынужденный простой · стоимость и продолжительность отсутствуют в XLSX</li>
+                <li>По данным XLSX нельзя оценить вероятность отказа.</li>
+                <li>В XLSX нет стоимости аварийного ремонта и продолжительности вынужденного простоя.</li>
               </ul>
             </section>
           </div>
