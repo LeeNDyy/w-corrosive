@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import PipeScene from './PipeScene.jsx';
 import PipePicker from './PipePicker.jsx';
@@ -12,11 +12,11 @@ const pages = [
   { route: 'upload', title: 'Загрузка' },
   { route: 'pipes', title: 'НКТ' },
   { route: 'analysis', title: 'Аналитика' },
+  { route: 'finale', title: 'Финал' },
 ];
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const routeFromHash = () => pages.find(page => `#${page.route}` === window.location.hash)?.route;
 
-// The URL, rather than the browser's saved pixel position, determines the initial section.
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
 
 async function post(path, body, contentType) {
@@ -38,16 +38,34 @@ function Navigation({ route, atTop }) {
   const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="nav-shell" data-at-top={atTop} data-menu-open={menuOpen}>
-      <button className="nav-toggle" type="button" aria-controls="site-navigation" aria-expanded={menuOpen}
-        onClick={() => setMenuOpen(open => !open)}>Разделы</button>
+      <button
+        className="nav-toggle"
+        type="button"
+        aria-controls="site-navigation"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen(open => !open)}
+      >
+        Разделы
+      </button>
       <header className="topbar" id="site-navigation">
-        <a className="brand" href="#home" aria-label="НКТ Прогноз. Главная" onClick={() => setMenuOpen(false)}>
+        <a
+          className="brand"
+          href="#home"
+          aria-label="Прогноз НКТ. Главная"
+          onClick={() => setMenuOpen(false)}
+        >
           Прогноз НКТ
         </a>
         <nav className="navigation" aria-label="Разделы сайта">
           {pages.map(page => (
-            <a href={`#${page.route}`} key={page.route} aria-current={page.route === route ? 'location' : undefined}
-              onClick={() => setMenuOpen(false)}>{page.title}</a>
+            <a
+              href={`#${page.route}`}
+              key={page.route}
+              aria-current={page.route === route ? 'location' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              {page.title}
+            </a>
           ))}
         </nav>
       </header>
@@ -55,72 +73,117 @@ function Navigation({ route, atTop }) {
   );
 }
 
-function PageTitle({ title, description, children }) {
-  return (
-    <div className="page-heading">
-      <div>
-        <h1>{title}</h1>
-        <p className="page-description">{description}</p>
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function UploadPage({ file, selectFile, loadCatalog, busy, error, record }) {
+function UploadSection({ file, records, selectFile, loadCatalog, busy, error }) {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
-  const facts = record && [
-    ['НКТ / запись', record.record], ['Скважина', record.well], ['Месторождение', record.field],
-    ['Диаметр НКТ, мм', record.diameter], ['Толщина из XLSX', record.thickness == null ? record.raw : `${formatNumber(record.thickness)} мм`],
-    ['Марка стали', record.steel], ['Глубина скважины, м', record.depth], ['Текущая наработка, сут.', record.operatingDays],
-  ];
+
+  const stats = useMemo(() => {
+    if (!records) return null;
+    const corroded = records.filter(item => item.corrosionObserved === true).length;
+    return { total: records.length, corroded };
+  }, [records]);
 
   return (
-    <div className="workspace upload-page">
-      <div className="intake-layout">
-        <PageTitle title="Данные скважины" description="Загрузите книгу Excel с данными по НКТ. После проверки откроется список труб." />
-        <form className="upload-form" onSubmit={loadCatalog} aria-label="Загрузка книги Excel">
-          <div className="dropzone" data-dragging={dragging}
-            onDragOver={event => {
-              event.preventDefault();
-              if (!busy) setDragging(true);
-            }}
-            onDragLeave={event => {
-              if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
-            }}
-            onDrop={event => {
-              event.preventDefault();
-              setDragging(false);
-              if (!busy && event.dataTransfer.files.length) selectFile(event.dataTransfer.files[0]);
-            }}>
-            <strong>{file ? file.name : 'Перетащите XLSX сюда'}</strong>
-            <span>{file ? `XLSX, ${formatNumber(file.size / 1024, 0)} КБ` : 'Файл Excel (.xlsx) до 20 МБ'}</span>
-            <input ref={fileInput} type="file" id="xlsx-file" accept=".xlsx" className="visually-hidden"
-              tabIndex={-1} aria-label="Файл Excel" disabled={busy}
-              onChange={event => {
-                if (event.target.files?.[0]) selectFile(event.target.files[0]);
-                event.target.value = '';
-              }} />
-            <button type="button" className="button secondary" onClick={() => fileInput.current?.click()} disabled={busy}>
-              {file ? 'Заменить файл' : 'Выбрать файл'}
-            </button>
-          </div>
-          {error && <p className="message error" role="alert">{error}</p>}
-          {file && <button type="submit" className="button primary" disabled={busy}>
-            {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'}
-          </button>}
-        </form>
+    <div className="split-grid">
+      <div className="editorial-block left upload-card-left">
+        <h2>Данные скважины</h2>
+        <p>
+          Загрузите книгу Excel с параметрами НКТ. После проверки откроется полный список
+          критических труб.
+        </p>
+        <div className="inline-figures">
+          {stats ? (
+            <>
+              <div>
+                <span>Записей в книге</span>
+                <strong>{formatNumber(stats.total, 0)}</strong>
+              </div>
+              <div>
+                <span>С коррозией</span>
+                <strong className="warn">{formatNumber(stats.corroded, 0)}</strong>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <span>Формат книги</span>
+                <strong>XLSX</strong>
+              </div>
+              <div>
+                <span>Лимит файла</span>
+                <strong>20 МБ</strong>
+              </div>
+            </>
+          )}
+        </div>
       </div>
-      {facts && (
-        <section className="panel pipe-facts" aria-label="Характеристики выбранной НКТ">
-          <h2>Выбранная НКТ</h2>
-          <dl className="forecast-facts">
-            {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || 'Нет данных'}</dd></div>)}
-          </dl>
-          <a className="text-button" href="#pipes">К выбору НКТ</a>
-        </section>
-      )}
+
+      <form
+        className="editorial-block right upload-drop-card"
+        data-dragging={dragging}
+        onSubmit={loadCatalog}
+        aria-label="Загрузка книги Excel"
+        onDragOver={event => {
+          event.preventDefault();
+          if (!busy) setDragging(true);
+        }}
+        onDragLeave={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+        }}
+        onDrop={event => {
+          event.preventDefault();
+          setDragging(false);
+          if (!busy && event.dataTransfer.files.length) selectFile(event.dataTransfer.files[0]);
+        }}
+      >
+        <div>
+          <strong>{file ? file.name : 'Книга Excel (.xlsx)'}</strong>
+          <span className="file-meta">
+            {file
+              ? `XLSX · ${formatNumber(file.size / 1024, 0)} КБ · готов к расчёту`
+              : 'XLSX · параметры НКТ · до 20 МБ'}
+          </span>
+          <p>Перетащите файл сюда или выберите таблицу на компьютере.</p>
+        </div>
+
+        <input
+          ref={fileInput}
+          type="file"
+          id="xlsx-file"
+          accept=".xlsx"
+          className="visually-hidden"
+          tabIndex={-1}
+          aria-label="Файл Excel"
+          disabled={busy}
+          onChange={event => {
+            if (event.target.files?.[0]) selectFile(event.target.files[0]);
+            event.target.value = '';
+          }}
+        />
+
+        {error && (
+          <p className="message error" role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className="upload-actions">
+          <button
+            type="button"
+            className="btn stone-btn"
+            onClick={() => fileInput.current?.click()}
+            disabled={busy}
+          >
+            {file ? 'Заменить файл' : 'Выбрать файл'}
+          </button>
+
+          {file && (
+            <button type="submit" className="btn stone-btn primary-stone" disabled={busy}>
+              {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'}
+            </button>
+          )}
+        </div>
+      </form>
     </div>
   );
 }
@@ -129,79 +192,222 @@ function Classifier({ file, record }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
   async function run() {
-    setBusy(true); setError(''); setResult(null);
-    try { setResult(await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream')); }
-    catch (failure) { setError(failure.message); }
-    finally { setBusy(false); }
+    setBusy(true);
+    setError('');
+    setResult(null);
+    try {
+      setResult(await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream'));
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
   }
-  return <section className="panel classifier-panel" aria-label="Классификация TabPFN v2">
-    <header className="classifier-heading">
-      <div>
-        <h2>Классификация TabPFN v2</h2>
-        <p>Первый расчёт может занять несколько минут.</p>
+
+  return (
+    <section className="classifier-block" aria-label="Классификация TabPFN v2">
+      <div className="classifier-head">
+        <div>
+          <h3>Классификация TabPFN v2</h3>
+          <p>Оценка по признакам строки XLSX. Первый расчёт может занять несколько минут.</p>
+        </div>
+        <button className="btn stone-btn" type="button" onClick={run} disabled={busy}>
+          {busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}
+        </button>
       </div>
-      <button className="button secondary" type="button" onClick={run} disabled={busy}>{busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}</button>
-    </header>
-    {error && <p className="message error" role="alert">{error}</p>}
-    {result && <div aria-live="polite">
-      <dl className="forecast-facts">
-        <div><dt>Предсказанный код</dt><dd>{result.class}</dd></div>
-        <div><dt>Оценка модели</dt><dd>{formatNumber(result.score, 4)}</dd></div>
-        <div><dt>Порог</dt><dd>{formatNumber(result.threshold, 4)}</dd></div>
-        <div><dt>Precision ≥ 95% на OOF</dt><dd>{result.target_met ? 'Достигнута при подборе' : 'Не достигнута; порог по F1'}</dd></div>
-        <div><dt>Группа скважины</dt><dd>{result.training_well_group ? 'В обучении' : 'Не найдена в обучении'}</dd></div>
-      </dl>
-      <p>Коды 0 и 1 соответствуют меткам книги; их точный смысл требует уточнения. Оценка модели не гарантирует результат и не является вероятностью отказа.</p>
-    </div>}
-  </section>;
+
+      {error && (
+        <p className="message error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {result && (
+        <div className="classifier-result" aria-live="polite">
+          <div className="ledger-strip compact-ledger">
+            <div className="ledger-cell">
+              <span>Предсказанный код</span>
+              <strong>{result.class}</strong>
+            </div>
+            <div className="ledger-cell accent">
+              <span>Оценка модели</span>
+              <strong>{formatNumber(result.score, 4)}</strong>
+            </div>
+            <div className="ledger-cell">
+              <span>Порог</span>
+              <strong>{formatNumber(result.threshold, 4)}</strong>
+            </div>
+            <div className="ledger-cell">
+              <span>Precision ≥ 95% на OOF</span>
+              <strong className="small-val">
+                {result.target_met ? 'Достигнута' : 'По F1'}
+              </strong>
+            </div>
+          </div>
+          <p className="method-note">
+            Группа скважины: {result.training_well_group ? 'в обучении' : 'не найдена в обучении'}.
+            Коды 0 и 1 соответствуют меткам книги; их точный смысл требует уточнения. Оценка модели
+            не гарантирует результат и не является вероятностью отказа.
+          </p>
+        </div>
+      )}
+    </section>
+  );
 }
 
-function AnalyticsPage({ records, record, file }) {
+function AnalyticsSection({ records, record, file }) {
   const scenario = record?.forecast;
-  return (
-    <div className="workspace analytics-workspace">
-      <PageTitle title="Толщина во времени"
-        description={record ? `${record.record}, скважина ${record.well || 'без кода'}` : 'Выберите НКТ из загруженной книги XLSX.'}>
-        {record && <a className="text-button heading-link" href="#pipes">К выбору НКТ</a>}
-      </PageTitle>
-      {scenario ? <ThicknessChart key={record.row} scenario={scenario} /> : (
-        <section className="panel empty-plot">
-          <h2>График утонения</h2>
-          <p>{!records ? 'График строится по данным скважины из XLSX.' :
-            !record ? 'Выберите запись скважины.' : record.thickness === null ?
-              'В записи нет однозначной числовой толщины стенки.' :
-              'В книге недостаточно сопоставимых скважин с записанной скоростью утонения.'}</p>
-          {!record && <a className="text-button" href={records ? '#pipes' : '#upload'}>{records ? 'К выбору НКТ' : 'К загрузке'}</a>}
-        </section>
-      )}
-      {record && (
-        <section className="panel forecast-summary" aria-label="Данные и пределы расчёта">
-          <dl className="forecast-facts">
-            <div><dt>Толщина из XLSX</dt><dd>{record.thickness === null ? 'Нет числового значения' : `${formatNumber(record.thickness)} мм`}</dd></div>
-            <div><dt>Наличие коррозии на трубе</dt><dd>{corrosionLabel(record.corrosionObserved)}</dd><small>По данным XLSX. Дата осмотра отсутствует.</small></div>
-            <div><dt>Расчётная скорость утонения</dt><dd>{scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Недостаточно данных'}</dd>
-              {scenario && <small>Медиана скоростей аналогов ({scenario.referenceRates.length})</small>}
-            </div>
-            {record.recordedRate != null && <div><dt>Записанная скорость в XLSX</dt><dd>{formatNumber(record.recordedRate)} мм/год</dd></div>}
-            <div><dt>Допустимый минимум стенки</dt><dd>В XLSX не задан</dd></div>
-            <div><dt>Дата и риск отказа</dt><dd>По XLSX не определяются</dd></div>
-          </dl>
-        </section>
-      )}
-      {scenario && (
-        <details className="panel forecast-example">
-          <summary>Числовой пример для этой записи</summary>
-          <p>Остаточная толщина равна исходной толщине минус потеря металла за выбранный период. Скорость считаем постоянной. Значение толщины ограничено нулём.</p>
-          <p>Через 30 суток <strong>max(0, {formatNumber(scenario.current)} − {formatNumber(scenario.rate, 4)} × 30 / 365)
-            ≈ {formatNumber(wallAt(scenario, 30))} мм</strong>.</p>
-          <p>Скорости аналогов из XLSX (мм/год): {[...scenario.referenceRates].sort((a, b) => a - b).map(rate => formatNumber(rate, 4)).join(' / ')}.</p>
-        </details>
-      )}
-      {record && file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
-      <div className="analysis-notes">
-        {scenario && <p className="workspace-note">Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по скоростям аналогов. Толщина может быть паспортной. Скорости аналогов — целевые значения книги, которые воспроизводят отношение толщины к наработке; это замещающая оценка скорости, а не проверенный прогноз. Дата замера и инженерный минимум в книге отсутствуют.</p>}
+
+  // Initial empty state (before dataset upload or pipe selection): unified split-grid frameless rounded-blur cards around the open pipe
+  if (!record) {
+    return (
+      <div className="split-grid">
+        <div className="editorial-block left">
+          <h2>Толщина во времени</h2>
+          <p>
+            {records
+              ? 'Выберите любую трубу из списка выше — построим кривую остаточной толщины стенки на 3, 6 и 12 месяцев и оценку TabPFN v2.'
+              : 'После загрузки книги и выбора НКТ здесь появятся интерактивный график утонения стенки и классификация TabPFN v2.'}
+          </p>
+        </div>
+        <div className="editorial-block right empty-action-card">
+          <div>
+            <strong>{records ? 'Выберите трубу для расчёта' : 'График и классификация'}</strong>
+            <p>
+              {records
+                ? 'Нажмите на нужную строку в рейтинге, чтобы увидеть динамику износа.'
+                : 'Загрузите книгу Excel выше, чтобы открыть список труб и аналитику.'}
+            </p>
+          </div>
+          <a className="btn stone-btn" href={records ? '#pipes' : '#upload'}>
+            {records ? 'Выбрать НКТ' : 'Перейти к загрузке'}
+          </a>
+        </div>
       </div>
+    );
+  }
+
+  const subParts = [
+    record.well ? `Скв. ${record.well}` : 'Без кода скважины',
+    record.field || null,
+    'сценарная оценка утонения и классификация TabPFN v2',
+  ].filter(Boolean);
+
+  const pipeFacts = [
+    ['НКТ / запись', record.record],
+    ['Скважина', record.well],
+    ['Месторождение', record.field],
+    ['Диаметр НКТ, мм', record.diameter],
+    [
+      'Толщина из XLSX',
+      record.thickness == null ? record.raw : `${formatNumber(record.thickness)} мм`,
+    ],
+    ['Марка стали', record.steel],
+    ['Глубина скважины, м', record.depth],
+    ['Текущая наработка, сут.', record.operatingDays],
+  ];
+
+  return (
+    <div className="swiss-sheet analytics-sheet">
+      <div className="sheet-head">
+        <div>
+          <h2>Толщина во времени · {record.record}</h2>
+          <p>{subParts.join(' · ')}</p>
+        </div>
+        <a className="btn stone-btn" href="#pipes">
+          К списку НКТ
+        </a>
+      </div>
+
+      <div className="ledger-strip" aria-label="Ключевые показатели выбранной трубы">
+        <div className="ledger-cell">
+          <span>Толщина из XLSX</span>
+          <strong>
+            {record.thickness === null ? 'Нет данных' : `${formatNumber(record.thickness)} мм`}
+          </strong>
+        </div>
+        <div className={`ledger-cell${record.corrosionObserved === true ? ' warn' : ''}`}>
+          <span>Наличие коррозии</span>
+          <strong>{corrosionLabel(record.corrosionObserved)}</strong>
+        </div>
+        <div className="ledger-cell accent">
+          <span>Скорость утонения</span>
+          <strong>
+            {scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Нет данных'}
+          </strong>
+        </div>
+        <div className="ledger-cell">
+          <span>{record.recordedRate != null ? 'Скорость в XLSX' : 'Аналогов в книге'}</span>
+          <strong>
+            {record.recordedRate != null
+              ? `${formatNumber(record.recordedRate)} мм/год`
+              : scenario
+                ? formatNumber(scenario.referenceRates.length, 0)
+                : '—'}
+          </strong>
+        </div>
+      </div>
+
+      {scenario ? (
+        <ThicknessChart key={record.row} scenario={scenario} />
+      ) : (
+        <div className="empty-plot-block">
+          <p>
+            {record.thickness === null
+              ? 'В выбранной записи нет однозначной числовой толщины стенки.'
+              : 'В книге недостаточно сопоставимых скважин с записанной скоростью утонения.'}
+          </p>
+        </div>
+      )}
+
+      {file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
+
+      <div className="analytics-details-row">
+        {scenario && (
+          <details className="method-details">
+            <summary>Числовой пример расчёта</summary>
+            <p>
+              Остаточная толщина равна исходной толщине минус потеря металла за выбранный период.
+              Скорость считаем постоянной, значение ограничено нулём. Через 30 суток:{' '}
+              <strong>
+                max(0, {formatNumber(scenario.current)} − {formatNumber(scenario.rate, 4)} × 30 /
+                365) ≈ {formatNumber(wallAt(scenario, 30))} мм
+              </strong>
+              .
+            </p>
+            <p>
+              Скорости аналогов из XLSX (мм/год):{' '}
+              {[...scenario.referenceRates]
+                .sort((a, b) => a - b)
+                .map(rate => formatNumber(rate, 4))
+                .join(' / ')}
+              .
+            </p>
+          </details>
+        )}
+
+        <details className="method-details">
+          <summary>Паспортные параметры выбранной НКТ</summary>
+          <dl className="facts-grid">
+            {pipeFacts.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value || 'Нет данных'}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      </div>
+
+      {scenario && (
+        <p className="method-note">
+          Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по
+          скоростям аналогов. Дата замера и допустимый инженерный минимум стенки в книге
+          отсутствуют; дата и риск отказа по XLSX не определяются.
+        </p>
+      )}
     </div>
   );
 }
@@ -217,7 +423,7 @@ function App() {
   const record = records?.find(item => item.row === selected);
 
   useLayoutEffect(() => {
-    const stages = pages.map(({ route }) => document.getElementById(route));
+    const stages = pages.map(({ route: id }) => document.getElementById(id));
     let frame;
     let settleTimer;
     let navigating = false;
@@ -225,51 +431,87 @@ function App() {
     function updateRoute() {
       frame = undefined;
       setAtTop(window.scrollY <= 16);
-      const current = stages.findLast(stage => stage.getBoundingClientRect().top <= window.innerHeight * .27);
+      const current = stages.findLast(
+        stage => stage && stage.getBoundingClientRect().top <= window.innerHeight * 0.32,
+      );
       const active = current?.id ?? 'home';
       setRoute(active);
       if (!navigating && routeFromHash() !== active) {
         window.history.replaceState(window.history.state, '', `#${active}`);
       }
     }
+
     function queueUpdate() {
       if (frame === undefined) frame = requestAnimationFrame(updateRoute);
       if (navigating) {
         clearTimeout(settleTimer);
-        settleTimer = window.setTimeout(() => { navigating = false; }, 180);
+        settleTimer = window.setTimeout(() => {
+          navigating = false;
+        }, 220);
       }
     }
+
     function goToRoute({ focus = false, instant = false } = {}) {
       const destination = routeFromHash() ?? 'home';
-      if (window.location.hash && !routeFromHash()) window.history.replaceState(window.history.state, '', '#home');
-      const stage = document.getElementById(destination);
+      if (window.location.hash && !routeFromHash()) {
+        window.history.replaceState(window.history.state, '', '#home');
+      }
+      const targetEl =
+        destination === 'finale'
+          ? document.getElementById('finale-end') || document.getElementById('finale')
+          : document.getElementById(destination);
+      if (!targetEl) return;
       navigating = true;
       clearTimeout(settleTimer);
-      if (focus) stage.focus({ preventScroll: true });
-      stage.scrollIntoView({ behavior: instant ? 'instant' : 'auto' });
+      if (focus) {
+        const focusStage = document.getElementById(destination);
+        focusStage?.focus({ preventScroll: true });
+      }
+      targetEl.scrollIntoView({ behavior: instant ? 'instant' : 'smooth' });
       setRoute(destination);
       queueUpdate();
     }
+
     function followAnchor(event) {
-      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
       const anchor = event.target.closest('a[href^="#"]');
       const destination = anchor?.getAttribute('href')?.slice(1);
       if (!pages.some(page => page.route === destination)) return;
       event.preventDefault();
-      if (window.location.hash !== `#${destination}`) window.history.pushState(null, '', `#${destination}`);
+      if (window.location.hash !== `#${destination}`) {
+        window.history.pushState(null, '', `#${destination}`);
+      }
       goToRoute({ focus: true });
     }
+
     function cancelNavigation() {
       navigating = false;
       clearTimeout(settleTimer);
     }
-    function onKeyDown(event) {
-      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) cancelNavigation();
-    }
-    function onHistory() { goToRoute({ instant: true }); }
-    function onPageShow(event) { if (event.persisted) goToRoute({ instant: true }); }
 
-    // Run before paint and again on the next frame, after layout has settled.
+    function onKeyDown(event) {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) {
+        cancelNavigation();
+      }
+    }
+
+    function onHistory() {
+      goToRoute({ instant: true });
+    }
+
+    function onPageShow(event) {
+      if (event.persisted) goToRoute({ instant: true });
+    }
+
     goToRoute({ instant: true });
     const initialFrame = requestAnimationFrame(() => goToRoute({ instant: true }));
     window.addEventListener('scroll', queueUpdate, { passive: true });
@@ -281,6 +523,7 @@ function App() {
     window.addEventListener('touchstart', cancelNavigation, { passive: true });
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('click', followAnchor);
+
     return () => {
       cancelAnimationFrame(initialFrame);
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -298,7 +541,11 @@ function App() {
   }, []);
 
   function selectFile(nextFile) {
-    if (!nextFile.name.toLowerCase().endsWith('.xlsx') || nextFile.size === 0 || nextFile.size > MAX_FILE_BYTES) {
+    if (
+      !nextFile.name.toLowerCase().endsWith('.xlsx') ||
+      nextFile.size === 0 ||
+      nextFile.size > MAX_FILE_BYTES
+    ) {
       setError('Выберите непустой файл .xlsx размером до 20 МБ.');
       return;
     }
@@ -317,9 +564,21 @@ function App() {
       const { records: loaded } = await post('/api/catalog', file, 'application/octet-stream');
       if (!loaded.length) throw new Error('В загруженной книге нет записей НКТ.');
       setRecords(loaded);
-      setSelected(loaded.length === 1 ? loaded[0].row : null);
-      if (routeFromHash() === 'pipes') document.getElementById('pipes').scrollIntoView();
-      else window.location.hash = 'pipes';
+      const ranked = loaded
+        .filter(item => item.forecast)
+        .sort(
+          (a, b) =>
+            (a.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) -
+              (b.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) ||
+            Number(b.corrosionObserved === true) - Number(a.corrosionObserved === true) ||
+            b.forecast.rate - a.forecast.rate ||
+            a.row - b.row,
+        );
+      setSelected(ranked[0]?.row ?? loaded[0]?.row ?? null);
+
+      const pipesEl = document.getElementById('pipes');
+      if (pipesEl) pipesEl.scrollIntoView({ behavior: 'smooth' });
+      window.history.replaceState(window.history.state, '', '#pipes');
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -329,18 +588,52 @@ function App() {
 
   return (
     <>
-      <a className="skip-link" href="#upload">К загрузке датасета</a>
-      <Navigation {...{ route, atTop }} />
-      <PipeScene route={route}>
-        <section id="upload" className="depth-stage intake-stage" aria-label="Данные скважины" tabIndex={-1}>
-          <UploadPage {...{ file, selectFile, loadCatalog, busy, error, record }} />
+      <a className="skip-link" href="#upload">
+        К загрузке датасета
+      </a>
+      <Navigation route={route} atTop={atTop} />
+      <PipeScene>
+        <div className="pipe-corridor" style={{ '--stratum': 'center 26%' }} aria-hidden="true" />
+
+        <section
+          id="upload"
+          className="subsurface-stage"
+          style={{ '--stratum': 'center 38%' }}
+          aria-label="Данные скважины"
+          tabIndex={-1}
+        >
+          <UploadSection
+            file={file}
+            records={records}
+            selectFile={selectFile}
+            loadCatalog={loadCatalog}
+            busy={busy}
+            error={error}
+          />
         </section>
-        <div className="depth-bridge formation-bridge" aria-hidden="true"><span className="bridge-couplings" /></div>
-        <section id="pipes" className="depth-stage analysis-stage" aria-label="Выбор НКТ" tabIndex={-1}>
-          <PipePicker key={file?.name} {...{ records, record }} selectRecord={setSelected} />
+
+        <div className="pipe-corridor" style={{ '--stratum': 'center 48%' }} aria-hidden="true" />
+
+        <section
+          id="pipes"
+          className="subsurface-stage"
+          style={{ '--stratum': 'center 58%' }}
+          aria-label="Трубы в зоне риска"
+          tabIndex={-1}
+        >
+          <PipePicker key={file?.name} records={records} record={record} selectRecord={setSelected} />
         </section>
-        <section id="analysis" className="depth-stage analysis-stage" aria-label="Аналитика скважины" tabIndex={-1}>
-          <AnalyticsPage {...{ records, record, file }} />
+
+        <div className="pipe-corridor" style={{ '--stratum': 'center 68%' }} aria-hidden="true" />
+
+        <section
+          id="analysis"
+          className="subsurface-stage"
+          style={{ '--stratum': 'center 78%' }}
+          aria-label="Аналитика скважины"
+          tabIndex={-1}
+        >
+          <AnalyticsSection records={records} record={record} file={file} />
         </section>
       </PipeScene>
     </>
