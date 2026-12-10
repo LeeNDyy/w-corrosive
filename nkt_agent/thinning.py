@@ -21,23 +21,26 @@ def mean_thinning_rate(earlier_mm, later_mm, elapsed_days):
 
 
 def thinning_scenario(current_mm, limit_mm, rate_mm_per_year, horizon_days):
-    """Вернуть расчёт для точки измерения, заданного порога и постоянной скорости."""
-    if not all(isfinite(x) and x > 0 for x in (current_mm, limit_mm, horizon_days)):
+    """Вернуть расчёт при постоянной скорости. Порог может отсутствовать."""
+    if not all(isfinite(x) and x > 0 for x in (current_mm, horizon_days)) or (
+        limit_mm is not None and (not isfinite(limit_mm) or limit_mm <= 0)
+    ):
         raise InputError("Толщины и горизонт должны быть конечными положительными числами")
     if not isfinite(rate_mm_per_year) or rate_mm_per_year < 0:
         raise InputError("Скорость утонения должна быть конечным неотрицательным числом")
 
-    margin_mm = max(0.0, current_mm - limit_mm)
-    if margin_mm == 0:
+    if limit_mm is None:
+        days_to_limit = None
+    elif current_mm <= limit_mm:
         days_to_limit = 0.0
     elif rate_mm_per_year == 0:
         days_to_limit = None
     else:
-        days_to_limit = margin_mm / rate_mm_per_year * DAYS_PER_YEAR
+        days_to_limit = (current_mm - limit_mm) / rate_mm_per_year * DAYS_PER_YEAR
         if not isfinite(days_to_limit):
             raise InputError("Рассчитанный срок вне числового диапазона")
     remaining_mm = max(0.0, current_mm - rate_mm_per_year * (horizon_days / DAYS_PER_YEAR))
-    reaches_limit = days_to_limit is not None and (
+    reaches_limit = None if limit_mm is None else days_to_limit is not None and (
         days_to_limit <= horizon_days or isclose(days_to_limit, horizon_days, rel_tol=1e-12)
     )
     return {
