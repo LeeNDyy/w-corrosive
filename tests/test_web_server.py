@@ -121,3 +121,25 @@ class WebTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class WebClassifierTests(unittest.TestCase):
+    def test_selected_row_only_and_no_outcome_leak(self):
+        from unittest.mock import patch
+        from nkt_agent.features import FEATURE_COLUMNS
+        from nkt_agent.web_server import classify_book, WELL
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'данные'
+        ws.append([*FEATURE_COLUMNS, WELL, TARGET, SPEED])
+        ws.append([*([None] * len(FEATURE_COLUMNS)), 'A', 1, 999])
+        ws.append([*([None] * len(FEATURE_COLUMNS)), 'B', 0, 888])
+        stream = BytesIO()
+        wb.save(stream)
+        with patch('nkt_agent.web_server.web_model_client.classify', return_value={'score': .3}) as mock:
+            self.assertEqual(classify_book(stream.getvalue(), 3), {'score': .3})
+            mock.assert_called_once_with([None] * len(FEATURE_COLUMNS), 'B')
+
+    def test_missing_features_produce_explicit_error(self):
+        from nkt_agent.web_server import classify_book
+        with self.assertRaisesRegex(InputError, 'столбцы признаков'):
+            classify_book(book([['N', 'A', 6.1]]), 2)

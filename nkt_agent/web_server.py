@@ -15,6 +15,8 @@ from openpyxl.xml.functions import iterparse
 from .analysis import FIELD, InputError, TARGET, WELL
 from .thinning import thinning_scenario
 from .well_rate import LIQUID_RATE, WATER_CUT, ReferenceRates, numeric_cell
+from .features import FEATURE_COLUMNS
+from . import web_model_client
 
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_UNPACKED = 100 * 1024 * 1024
@@ -130,6 +132,40 @@ def search_book(content, well=None):
         raise InputError('Не удалось прочитать книгу XLSX. Проверьте формат и содержимое файла') from exc
 
 
+def classify_book(content, row_number):
+    """Передать модели только признаки одной выбранной строки, без исхода."""
+    if not isinstance(row_number, int) or row_number < 2 or row_number > MAX_ROWS:
+        raise InputError('Выберите допустимую строку книги')
+    try:
+        with ZipFile(BytesIO(content)) as archive:
+            if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED:
+                raise InputError('Распакованная книга слишком велика')
+            validate_sheet_xml(archive)
+        book = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
+        try:
+            if 'данные' not in book.sheetnames:
+                raise InputError('В книге отсутствует лист «данные»')
+            sheet = book['данные']
+            if sheet.max_row is None or row_number > sheet.max_row or sheet.max_column is None or sheet.max_column > MAX_COLUMNS:
+                raise InputError('Выбранная строка отсутствует или лист превышает лимит')
+            headers = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True))
+            required = (*FEATURE_COLUMNS, WELL)
+            if any(headers.count(name) != 1 for name in required):
+                raise InputError('Для TabPFN нужны уникальные столбцы признаков T04 и код скважины. См. README.')
+            row = next(sheet.iter_rows(min_row=row_number, max_row=row_number, values_only=True))
+            well = row[headers.index(WELL)]
+            if not isinstance(well, str) or not well.strip():
+                raise InputError('Для классификации нужен непустой код скважины')
+            values = [row[headers.index(name)] for name in FEATURE_COLUMNS]
+            return web_model_client.classify(values, well)
+        finally:
+            book.close()
+    except InputError:
+        raise
+    except Exception as exc:
+        raise InputError('Не удалось прочитать выбранную строку XLSX для классификации') from exc
+
+
 def automatic_scenario(thickness, rates):
     if thickness is None or not rates:
         return None
@@ -186,6 +222,11 @@ class Handler(SimpleHTTPRequestHandler):
                     raise InputError('Ожидается файл XLSX')
                 well = parse_qs(path.query).get('well', [''])[0] if path.path == '/api/search' else None
                 result = {'records': search_book(content, well)}
+            elif path.path == '/api/classify':
+                if self.headers.get_content_type() != 'application/octet-stream':
+                    raise InputError('Ожидается файл XLSX')
+                row_number = int(parse_qs(path.query).get('row', ['0'])[0])
+                result = classify_book(content, row_number)
             elif path.path == '/api/scenario':
                 if self.headers.get_content_type() != 'application/json':
                     raise InputError('Ожидаются параметры расчёта')

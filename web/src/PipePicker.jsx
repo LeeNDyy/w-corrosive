@@ -21,7 +21,7 @@ export default function PipePicker({ records, record, selectRecord }) {
     <div className="workspace pipe-picker">
       <header className="page-heading">
         <div>
-          <h1>Выбор трубы</h1>
+          <h1>Выбор НКТ</h1>
           <p className="page-description">{records ? `${formatNumber(records.length, 0)} записей в загруженной книге` : 'Загрузите книгу XLSX, чтобы открыть список.'}</p>
         </div>
         {record && <a className="button secondary" href="#analysis">К прогнозу <span aria-hidden="true">↓</span></a>}
@@ -29,14 +29,14 @@ export default function PipePicker({ records, record, selectRecord }) {
       {records ? (
         <section className="panel pipe-list" aria-labelledby="pipe-list-title">
           <label className="field-label">
-            Идентификатор трубы или код скважины
+            Идентификатор НКТ или код скважины
             <input type="search" value={query} onChange={event => {
               setQuery(event.target.value);
               setLimit(pageSize);
             }} placeholder="Например, N_3756" />
           </label>
           <h2 id="pipe-list-title">{filter ? `Найдено записей · ${formatNumber(matching.length, 0)}` : 'Топ-10 для приоритетной диагностики'}</h2>
-          <p className="pipe-list-method">Сначала трубы с меньшей расчётной толщиной через 90 суток. При равенстве учитываются выявленная коррозия и скорость утонения. Ноль — нижняя граница линейной модели. Прогноз есть для {formatNumber(ranked.length, 0)} записей. Риск и срок отказа по XLSX не определяются.</p>
+          <p className="pipe-list-method">Сначала записи НКТ с меньшей расчётной толщиной через 90 суток. При равенстве учитываются код из книги и расчётная скорость. Ноль — нижняя граница линейной модели. Прогноз есть для {formatNumber(ranked.length, 0)} записей. Риск и срок отказа по XLSX не определяются.</p>
           <ul className="pipe-options">
             {matching.slice(0, limit).map((item, index) => {
               const thickness = wallAt90(item);
@@ -45,13 +45,13 @@ export default function PipePicker({ records, record, selectRecord }) {
                   <button type="button" aria-pressed={record?.row === item.row} onClick={() => selectRecord(item.row)}>
                     <span><strong>{!filter && `${index + 1}. `}{item.record}</strong><small>{item.well || 'Код скважины отсутствует'} · строка {item.row}</small></span>
                     <span><strong>{thickness === undefined ? 'Прогноза нет' : `${formatNumber(thickness)} мм через 90 сут.`}</strong>
-                      <small>Коррозия · {item.corrosionObserved === null ? 'нет данных' : item.corrosionObserved ? 'выявлена' : 'не выявлена'}</small></span>
+                      <small>Код в XLSX · {item.corrosionObserved === null ? 'нет данных' : item.corrosionObserved ? '1' : '0'}</small></span>
                   </button>
                 </li>
               );
             })}
           </ul>
-          {!matching.length && <p className="workspace-note">{filter ? 'Проверьте идентификатор или код скважины.' : 'Недостаточно данных для рейтинга. Трубы доступны через поиск.'}</p>}
+          {!matching.length && <p className="workspace-note">{filter ? 'Проверьте идентификатор или код скважины.' : 'Недостаточно данных для рейтинга. НКТ доступны через поиск.'}</p>}
           {matching.length > limit && <button className="button secondary" type="button" onClick={() => setLimit(count => count + pageSize)}>Показать ещё</button>}
         </section>
       ) : <a className="text-button" href="#upload">К загрузке <span aria-hidden="true">↑</span></a>}
