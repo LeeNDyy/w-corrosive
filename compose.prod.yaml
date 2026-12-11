@@ -1,0 +1,37 @@
+services:
+  web:
+    restart: unless-stopped
+    mem_limit: 3g
+    pids_limit: 128
+    environment:
+      NKT_ALLOWED_ORIGINS: "https://${NKT_DOMAIN:?Укажите домен NKT_DOMAIN}"
+      NKT_TABPFN_THREADS: "${NKT_TABPFN_THREADS:-2}"
+      NKT_RATE_STATIC_RPM: "${NKT_RATE_STATIC_RPM:-300}"
+      NKT_RATE_CATALOG_RPM: "${NKT_RATE_CATALOG_RPM:-20}"
+      NKT_RATE_CLASSIFY_RPM: "${NKT_RATE_CLASSIFY_RPM:-20}"
+      NKT_MAX_CONCURRENT_CATALOG: "${NKT_MAX_CONCURRENT_CATALOG:-4}"
+      NKT_MAX_CONCURRENT_CLASSIFY: "${NKT_MAX_CONCURRENT_CLASSIFY:-4}"
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      NKT_DOMAIN: "${NKT_DOMAIN:?Укажите домен NKT_DOMAIN}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
