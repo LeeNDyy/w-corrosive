@@ -183,33 +183,48 @@ export default function PipeScene({ children }) {
       finale.stepAndRender(finaleCanvasRef.current, qrContentRef.current, finaleStickyRef.current, dt, t);
     }
 
-    function resizeAll() {
+    let lastWidth = window.innerWidth;
+
+    function resizeAll(widthChanged = true) {
       const heroEl = document.getElementById('home');
       cachedHeroHeight = heroEl ? heroEl.offsetHeight : window.innerHeight * 0.7;
       cachedPipeTop = pipeRef.current ? pipeRef.current.offsetTop : cachedHeroHeight * 0.9;
 
-      syncCanvasSize(flowCanvasRef.current, 1);
-      syncCanvasSize(corrosionCanvasRef.current, 1);
-      const finaleDpr = window.innerWidth >= 1100 ? 1 : 1.15;
-      syncCanvasSize(finaleCanvasRef.current, finaleDpr);
+      const flowResized = syncCanvasSize(flowCanvasRef.current, 1);
+      const corrResized = syncCanvasSize(corrosionCanvasRef.current, 1);
+      if (widthChanged) {
+        const finaleDpr = window.innerWidth >= 1100 ? 1 : 1.15;
+        syncCanvasSize(finaleCanvasRef.current, finaleDpr);
+        finale.render(finaleCanvasRef.current, qrContentRef.current, finaleStickyRef.current, elapsed);
+      }
 
-      paintPipeCorrosion(corrosionCanvasRef.current, Math.max(0, currentScrollProgress));
-      finale.render(finaleCanvasRef.current, qrContentRef.current, finaleStickyRef.current, elapsed);
+      if (corrResized || widthChanged) {
+        paintPipeCorrosion(corrosionCanvasRef.current, Math.max(0, currentScrollProgress));
+      }
+      // Immediately repaint flow canvas in the same frame so resizing never flashes an empty pipe
+      if (flowResized && !finale.isOpaque() && flowCanvasRef.current) {
+        const visTop = window.scrollY - cachedPipeTop - 40;
+        const visBottom = visTop + window.innerHeight + 80;
+        renderCutawayOil(flowCanvasRef.current, 0, 0, 0, visTop, visBottom);
+      }
       scrollDirty = true;
     }
 
     let resizeTimer = null;
-    function queueResize() {
+    function queueBodyResize() {
+      const widthChanged = window.innerWidth !== lastWidth;
+      lastWidth = window.innerWidth;
       if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(resizeAll, 60);
+      // Wait for CSS disclosure / layout transitions (320ms) to finish before resizing tall pipe canvases
+      resizeTimer = window.setTimeout(() => resizeAll(widthChanged), widthChanged ? 80 : 380);
     }
 
-    const ro = new ResizeObserver(queueResize);
+    const ro = new ResizeObserver(queueBodyResize);
     if (finaleCanvasRef.current) ro.observe(finaleCanvasRef.current);
     ro.observe(document.body);
 
     window.addEventListener('scroll', onScroll, { passive: true });
-    resizeAll();
+    resizeAll(true);
     flushScroll(elapsed);
     updateScene(elapsed, 0.016);
 

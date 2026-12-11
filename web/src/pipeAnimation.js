@@ -272,42 +272,57 @@ export function createOilFlowRenderer() {
 }
 
 // ============================================================
-// 2. PROGRESSIVE REALISTIC SCROLL CORROSION ON STEEL WALLS
+// 2. PROGRESSIVE REALISTIC STEEL WEAR, EMBOSSED SCUFFS & MICRO-PITTING ON PIPE WALLS
 // ============================================================
 export function createCorrosionRenderer() {
   const rand = makeRand(9137);
-  const rustFlakes = Array.from({ length: 160 }, () => {
+
+  // Subtle metallic scratches & gouges from tubing trips (СПО) — embossed dark groove + steel glint
+  const steelScratches = Array.from({ length: 85 }, () => {
     const side = rand() < 0.5 ? 0 : 1;
-    const verts = [];
-    const n = 5 + Math.floor(rand() * 4);
-    for (let k = 0; k < n; k += 1) {
-      const a = (k / n) * Math.PI * 2 + (rand() - 0.5) * 0.45;
-      verts.push([Math.cos(a), Math.sin(a), 0.55 + rand() * 0.55]);
-    }
+    const isDiagonal = rand() < 0.65;
     return {
-      yNorm: 0.04 + rand() * 0.94,
+      yNorm: 0.03 + rand() * 0.94,
       side,
-      xFrac: side === 0 ? 0.02 + rand() * 0.16 : 0.82 + rand() * 0.16,
-      rx: 0.035 + rand() * 0.075,
-      ry: 0.004 + rand() * 0.015,
-      threshold: 0.05 + rand() * 0.65,
-      tone: rand(),
-      verts,
-      streakLen: 0.008 + rand() * 0.024,
+      xLocal: 0.14 + rand() * 0.72,
+      len: isDiagonal ? 6 + rand() * 14 : 10 + rand() * 24,
+      angle: isDiagonal
+        ? (side === 0 ? 0.35 : Math.PI - 0.35) + (rand() - 0.5) * 0.55
+        : Math.PI * 0.5 + (rand() - 0.5) * 0.16,
+      width: 0.7 + rand() * 0.85,
+      threshold: rand() * 0.45,
+      depth: 0.45 + rand() * 0.55,
     };
   });
 
-  const pipeCracks = Array.from({ length: 52 }, () => {
+  // Realistic small corrosion pits & dings ("коцки") with subtle rust halo + recessed shadow + metallic rim glint
+  const metalPits = Array.from({ length: 140 }, () => {
     const side = rand() < 0.5 ? 0 : 1;
     return {
-      yNorm: 0.18 + rand() * 0.80,
+      yNorm: 0.08 + rand() * 0.90,
       side,
-      xFrac: side === 0 ? 0.03 + rand() * 0.15 : 0.82 + rand() * 0.15,
-      angle: (side === 0 ? 0.45 : Math.PI - 0.45) + (rand() - 0.5) * 0.9,
-      len: 12 + rand() * 28,
-      threshold: 0.24 + rand() * 0.54,
-      hasSeep: rand() < 0.58,
-      branchAng: (rand() - 0.5) * 1.1,
+      xLocal: 0.16 + rand() * 0.68,
+      rx: 1.1 + rand() * 2.4,
+      ry: 1.0 + rand() * 3.1,
+      rot: (rand() - 0.5) * 0.9,
+      threshold: 0.12 + rand() * 0.58,
+      rustAmount: rand(),
+      hasStreak: rand() < 0.28,
+      streakLen: 8 + rand() * 22,
+    };
+  });
+
+  // Soft translucent iron-oxide patches blended organically into steel
+  const oxidePatches = Array.from({ length: 42 }, () => {
+    const side = rand() < 0.5 ? 0 : 1;
+    return {
+      yNorm: 0.16 + rand() * 0.82,
+      side,
+      xLocal: 0.18 + rand() * 0.64,
+      rx: 4 + rand() * 8,
+      ry: 10 + rand() * 26,
+      threshold: 0.18 + rand() * 0.55,
+      warmth: rand(),
     };
   });
 
@@ -320,98 +335,154 @@ export function createCorrosionRenderer() {
     if (!w || !h) return;
     ctx.clearRect(0, 0, w, h);
 
-    const wallW = w * 0.21;
-    const globalBoost = 0.22 + scrollProgress * 0.78;
+    // Strictly clip all wear & dings to the left and right brushed steel pipe walls
+    const wallW = Math.max(4, Math.floor(w * 0.235));
+    const rightX = w - wallW;
+    const globalBoost = 0.28 + scrollProgress * 0.72;
 
-    const wash = ctx.createLinearGradient(0, h * 0.06, 0, h * 0.98);
-    wash.addColorStop(0.0, 'rgba(130, 58, 22, 0)');
-    wash.addColorStop(0.32, `rgba(132, 60, 24, ${(0.20 * globalBoost).toFixed(3)})`);
-    wash.addColorStop(0.68, `rgba(154, 62, 22, ${(0.44 * globalBoost).toFixed(3)})`);
-    wash.addColorStop(1.0, `rgba(138, 44, 16, ${(0.62 * globalBoost).toFixed(3)})`);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, wallW, h);
+    ctx.rect(rightX, 0, wallW, h);
+    ctx.clip();
+
+    // 1. Subtle depth patina gradient (clean steel near surface -> warm iron oxide deeper down)
+    const wash = ctx.createLinearGradient(0, h * 0.10, 0, h * 0.98);
+    wash.addColorStop(0.0, 'rgba(138, 72, 34, 0)');
+    wash.addColorStop(0.40, `rgba(138, 70, 32, ${(0.12 * globalBoost).toFixed(3)})`);
+    wash.addColorStop(0.75, `rgba(148, 64, 26, ${(0.24 * globalBoost).toFixed(3)})`);
+    wash.addColorStop(1.0, `rgba(126, 48, 20, ${(0.34 * globalBoost).toFixed(3)})`);
     ctx.fillStyle = wash;
     ctx.fillRect(0, 0, wallW, h);
-    ctx.fillRect(w - wallW, 0, wallW, h);
+    ctx.fillRect(rightX, 0, wallW, h);
 
-    for (let i = 0; i < rustFlakes.length; i += 1) {
-      const f = rustFlakes[i];
-      const depthFactor = Math.min(1, f.yNorm * 1.12 + scrollProgress * 0.34);
-      if (depthFactor < f.threshold) continue;
-      const intensity = Math.min(1, (depthFactor - f.threshold) / 0.36);
-      const cx = f.xFrac * w;
-      const cy = f.yNorm * h;
-      const rx = f.rx * w * (0.55 + intensity * 0.85);
-      const ry = Math.max(5, f.ry * h * (0.65 + intensity * 0.75));
+    // 2. Subtle tubing section seams (joints along steel walls where light oxidation accumulates)
+    const seamSpacing = 380;
+    for (let sy = 260; sy < h - 80; sy += seamSpacing) {
+      const depthNorm = sy / h;
+      const oxAlpha = (0.08 + depthNorm * 0.18 * globalBoost).toFixed(3);
+      const oxGrad = ctx.createLinearGradient(0, sy - 14, 0, sy + 20);
+      oxGrad.addColorStop(0, 'rgba(132, 58, 22, 0)');
+      oxGrad.addColorStop(0.45, `rgba(132, 58, 22, ${oxAlpha})`);
+      oxGrad.addColorStop(1, 'rgba(132, 58, 22, 0)');
+      ctx.fillStyle = oxGrad;
+      ctx.fillRect(0, sy - 14, wallW, 34);
+      ctx.fillRect(rightX, sy - 14, wallW, 34);
 
-      ctx.beginPath();
-      for (let k = 0; k < f.verts.length; k += 1) {
-        const [vx, vy, vr] = f.verts[k];
-        const px = cx + vx * rx * vr;
-        const py = cy + vy * ry * vr;
-        if (k === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fillStyle =
-        f.tone < 0.35
-          ? `rgba(176, 78, 30, ${(0.62 * intensity).toFixed(3)})`
-          : f.tone < 0.72
-            ? `rgba(116, 46, 18, ${(0.72 * intensity).toFixed(3)})`
-            : `rgba(54, 24, 12, ${(0.78 * intensity).toFixed(3)})`;
-      ctx.fill();
-
-      if (intensity > 0.38) {
-        ctx.fillStyle = `rgba(16, 10, 8, ${(0.58 * intensity).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.ellipse(cx + rx * 0.1, cy, rx * 0.36, ry * 0.26, 0.2, 0, Math.PI * 2);
-        ctx.fill();
-
-        const stH = f.streakLen * h * intensity;
-        ctx.fillStyle = `rgba(110, 42, 16, ${(0.28 * intensity).toFixed(3)})`;
-        ctx.fillRect(cx - rx * 0.22, cy, rx * 0.44, stH);
-      }
+      // Machined dark joint groove + crisp metallic upper bevel
+      ctx.fillStyle = 'rgba(14, 15, 13, 0.58)';
+      ctx.fillRect(0, sy, wallW, 2);
+      ctx.fillRect(rightX, sy, wallW, 2);
+      ctx.fillStyle = 'rgba(218, 214, 198, 0.24)';
+      ctx.fillRect(0, sy + 2, wallW, 1);
+      ctx.fillRect(rightX, sy + 2, wallW, 1);
     }
 
-    ctx.lineCap = 'round';
-    for (let i = 0; i < pipeCracks.length; i += 1) {
-      const c = pipeCracks[i];
-      const depthFactor = Math.min(1, c.yNorm * 1.06 + scrollProgress * 0.30);
-      if (depthFactor < c.threshold) continue;
-      const intensity = Math.min(1, (depthFactor - c.threshold) / 0.30);
-      const x = c.xFrac * w;
-      const y = c.yNorm * h;
-      const len = c.len * (0.45 + intensity * 0.95);
-      const midX = x + Math.cos(c.angle) * len * 0.5 + (c.side === 0 ? 3 : -3);
-      const midY = y + Math.sin(c.angle) * len * 0.5;
-      const ex = x + Math.cos(c.angle) * len;
-      const ey = y + Math.sin(c.angle) * len;
+    // 3. Soft radial oxide tarnish patches (semi-transparent, never harsh flat blobs)
+    for (let i = 0; i < oxidePatches.length; i += 1) {
+      const p = oxidePatches[i];
+      const depthFactor = Math.min(1, p.yNorm * 1.08 + scrollProgress * 0.28);
+      if (depthFactor < p.threshold) continue;
+      const intensity = Math.min(1, (depthFactor - p.threshold) / 0.42);
+      const cx = (p.side === 0 ? 0 : rightX) + p.xLocal * wallW;
+      const cy = p.yNorm * h;
+      const r = Math.max(p.rx, p.ry);
 
-      ctx.strokeStyle = `rgba(9, 8, 8, ${(0.92 * intensity).toFixed(3)})`;
-      ctx.lineWidth = 1.4 + intensity * 1.9;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(p.rx / r, p.ry / r);
+      const og = ctx.createRadialGradient(0, 0, 0.5, 0, 0, r);
+      const baseRgb = p.warmth > 0.45 ? '152, 68, 28' : '98, 46, 22';
+      og.addColorStop(0, `rgba(${baseRgb}, ${(0.34 * intensity).toFixed(3)})`);
+      og.addColorStop(0.55, `rgba(${baseRgb}, ${(0.14 * intensity).toFixed(3)})`);
+      og.addColorStop(1, `rgba(${baseRgb}, 0)`);
+      ctx.fillStyle = og;
       ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(midX, midY);
-      ctx.lineTo(ex, ey);
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 4. Realistic embossed steel scratches & wear marks (dark recessed line + bright metallic catchlight)
+    ctx.lineCap = 'round';
+    for (let i = 0; i < steelScratches.length; i += 1) {
+      const s = steelScratches[i];
+      const depthFactor = Math.min(1, s.yNorm * 1.05 + scrollProgress * 0.25);
+      if (depthFactor < s.threshold) continue;
+      const intensity = Math.min(1, (depthFactor - s.threshold) / 0.35) * s.depth;
+      const x0 = (s.side === 0 ? 0 : rightX) + s.xLocal * wallW;
+      const y0 = s.yNorm * h;
+      const x1 = x0 + Math.cos(s.angle) * s.len;
+      const y1 = y0 + Math.sin(s.angle) * s.len;
+
+      // Recessed shadow groove
+      ctx.strokeStyle = `rgba(18, 17, 15, ${(0.52 * intensity).toFixed(3)})`;
+      ctx.lineWidth = s.width;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
       ctx.stroke();
 
-      if (intensity > 0.45) {
-        ctx.beginPath();
-        ctx.moveTo(midX, midY);
-        ctx.lineTo(
-          midX + Math.cos(c.angle + c.branchAng) * len * 0.46,
-          midY + Math.sin(c.angle + c.branchAng) * len * 0.46,
-        );
-        ctx.lineWidth = 1.1 + intensity * 0.9;
-        ctx.stroke();
+      // Offset 1px metallic rim catchlight (makes scratches look physically carved into steel)
+      ctx.strokeStyle = `rgba(218, 214, 200, ${(0.30 * intensity).toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.6, s.width * 0.72);
+      ctx.beginPath();
+      ctx.moveTo(x0 + 0.9, y0 + 0.9);
+      ctx.lineTo(x1 + 0.9, y1 + 0.9);
+      ctx.stroke();
+    }
+
+    // 5. Realistic metallic micro-pitting dings ("коцки"): rust halo + recessed indent + lower-rim steel highlight
+    for (let i = 0; i < metalPits.length; i += 1) {
+      const pit = metalPits[i];
+      const depthFactor = Math.min(1, pit.yNorm * 1.10 + scrollProgress * 0.30);
+      if (depthFactor < pit.threshold) continue;
+      const intensity = Math.min(1, (depthFactor - pit.threshold) / 0.36);
+      const cx = (pit.side === 0 ? 0 : rightX) + pit.xLocal * wallW;
+      const cy = pit.yNorm * h;
+      const rx = pit.rx * (0.72 + intensity * 0.45);
+      const ry = pit.ry * (0.72 + intensity * 0.45);
+
+      // Delicate vertical oxide drip below deeper pits
+      if (pit.hasStreak && intensity > 0.35) {
+        const stH = pit.streakLen * intensity;
+        const sg = ctx.createLinearGradient(0, cy, 0, cy + stH);
+        sg.addColorStop(0, `rgba(128, 54, 22, ${(0.24 * intensity).toFixed(3)})`);
+        sg.addColorStop(1, 'rgba(128, 54, 22, 0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(cx - rx * 0.45, cy, rx * 0.9, stH);
       }
 
-      if (c.hasSeep && depthFactor > 0.56) {
-        const seepH = 16 + depthFactor * 52;
-        ctx.fillStyle = `rgba(6, 7, 8, ${(0.82 * intensity).toFixed(3)})`;
+      // Soft rust oxidation ring around the pit rim
+      if (pit.rustAmount > 0.25) {
+        ctx.fillStyle = `rgba(148, 66, 26, ${(0.34 * intensity * pit.rustAmount).toFixed(3)})`;
         ctx.beginPath();
-        ctx.ellipse(x, y + seepH * 0.5, 2.2 + depthFactor * 1.6, seepH * 0.52, 0, 0, Math.PI * 2);
+        ctx.ellipse(cx, cy, rx * 1.55, ry * 1.45, pit.rot, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Metallic catchlight rim on the bottom-right lip of the dent
+      ctx.fillStyle = `rgba(216, 210, 194, ${(0.34 * intensity).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(cx + 0.75, cy + 0.85, rx * 0.96, ry * 0.96, pit.rot, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Recessed metallic cavity (dark warm steel shadow, never pure flat black ink)
+      ctx.fillStyle = `rgba(24, 20, 17, ${(0.68 * intensity).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.88, ry * 0.88, pit.rot, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inner deep micro-core for larger pits
+      if (rx > 2.0) {
+        ctx.fillStyle = `rgba(14, 12, 10, ${(0.55 * intensity).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(cx - 0.35, cy - 0.35, rx * 0.45, ry * 0.45, pit.rot, 0, Math.PI * 2);
         ctx.fill();
       }
     }
+
+    ctx.restore();
   };
 }
 
@@ -523,12 +594,6 @@ export function createFinaleController() {
     };
   });
 
-  const terminalCracks = [
-    [[-26, -84], [-8, -32], [18, -8], [-14, 28], [22, 72]],
-    [[28, -58], [8, -18], [-20, 12], [10, 54]],
-    [[-30, 10], [-4, -4], [32, -16]],
-  ];
-
   const sprites = typeof document !== 'undefined' ? buildConfettiSprites() : [];
 
   let confettiPieces = [];
@@ -546,6 +611,7 @@ export function createFinaleController() {
   let cachedTopWave = null;
   let lastQrOpacity = -1;
   let lastQrReady = null;
+  let canvasCleared = true;
 
   function spawnWConfetti(canvas) {
     const w = canvas?.width || window.innerWidth;
@@ -656,8 +722,8 @@ export function createFinaleController() {
     if (confettiPieces.length && oilTransition > 0.08) {
       stepWConfetti(canvas, dt);
     }
-    // Skip rendering completely when well above finale and fully retracted
-    if (trackRatio <= -0.15 && oilTransition <= 0.002) {
+    // Skip rendering completely when explosion has not started and is fully retracted
+    if (oilTransition <= 0.002) {
       if (lastQrOpacity !== 0) {
         lastQrOpacity = 0;
         if (qrContentEl) {
@@ -668,11 +734,15 @@ export function createFinaleController() {
           lastQrReady = 'false';
           finaleStickyEl.dataset.qrReady = 'false';
         }
+      }
+      if (!canvasCleared) {
         const ctx = canvas?.getContext('2d');
         if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        canvasCleared = true;
       }
       return;
     }
+    canvasCleared = false;
     render(canvas, qrContentEl, finaleStickyEl, clock);
   }
 
@@ -730,59 +800,9 @@ export function createFinaleController() {
       ctx.translate(Math.sin(clock * 78) * amp, Math.cos(clock * 64) * amp * 0.55);
     }
 
-    // 1. Glowing stress cracks directly on the corroded pipe right before & at onset of blowout
-    if (val < 0.34) {
-      const approach = Math.max(0, Math.min(1, (ratio + 0.1) / 0.42));
-      const stress = Math.min(1, 0.35 + approach * 0.65 + 0.25 * Math.sin(clock * 5.0));
-      const crackFade = 1 - Math.max(0, (val - 0.16) / 0.18);
-      const crackScale = (0.95 + val * 1.9) * dpr;
-
-      const glowR = (42 + stress * 46) * dpr;
-      const sg = ctx.createRadialGradient(cx, cy, 2, cx, cy, glowR);
-      sg.addColorStop(0, `rgba(255, 114, 68, ${(0.52 * stress * crackFade).toFixed(3)})`);
-      sg.addColorStop(0.45, `rgba(210, 56, 34, ${(0.24 * stress * crackFade).toFixed(3)})`);
-      sg.addColorStop(1, 'rgba(210, 56, 34, 0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      for (let ci = 0; ci < terminalCracks.length; ci += 1) {
-        const pts = terminalCracks[ci];
-        ctx.beginPath();
-        for (let pi = 0; pi < pts.length; pi += 1) {
-          const px = cx + pts[pi][0] * crackScale;
-          const py = cy + pts[pi][1] * crackScale;
-          if (pi === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.strokeStyle = `rgba(5, 5, 6, ${(0.96 * crackFade).toFixed(3)})`;
-        ctx.lineWidth = (2.8 + stress * 2.4) * dpr;
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(255, 148, 86, ${(0.76 * stress * crackFade).toFixed(3)})`;
-        ctx.lineWidth = 1.2 * dpr;
-        ctx.stroke();
-      }
-
-      if (val > 0.03) {
-        const hiss = Math.min(1, (val - 0.03) / 0.20);
-        const len = (40 + hiss * 230) * dpr;
-        ctx.strokeStyle = 'rgba(8, 8, 9, 0.92)';
-        ctx.lineWidth = (3.5 + hiss * 8.5) * dpr;
-        for (const dir of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(cx + dir * 14 * dpr, cy + dir * 5 * dpr);
-          ctx.lineTo(cx + dir * len, cy - dir * 24 * dpr);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // 2. Expanding/retracting hydraulic oil blowout (only while val in 0.10..0.82)
-    if (val > 0.10 && !settledFlood) {
-      const fRaw = Math.max(0, Math.min(1, (val - 0.10) / 0.72));
+    // 1. Expanding/retracting hydraulic oil blowout directly on trigger (no floating red cracks on scroll)
+    if (val > 0.01 && !settledFlood) {
+      const fRaw = Math.max(0, Math.min(1, (val - 0.01) / 0.81));
       const floodEase = 1 - Math.pow(1 - fRaw, 3.0);
 
       if (burstDirection > 0 && fRaw < 0.84) {
