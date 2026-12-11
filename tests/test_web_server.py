@@ -5,7 +5,15 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile, ZIP_DEFLATED
 from openpyxl import Workbook
 from nkt_agent.analysis import SPEED, TARGET, InputError
-from nkt_agent.web_server import LIQUID_RATE, WATER_CUT, automatic_scenario, search_book, scenario
+from nkt_agent.web_server import (
+    CATALOG_LIMITER,
+    LIQUID_RATE,
+    WATER_CUT,
+    SlidingWindowLimiter,
+    _is_safe_static_request,
+    automatic_scenario,
+    search_book,
+)
 
 
 def book(rows, extra_columns=()):
@@ -32,6 +40,7 @@ class WebTests(unittest.TestCase):
 
     def test_post_restricts_host_and_origin_even_with_configurable_bind(self):
         from nkt_agent.web_server import Handler
+        CATALOG_LIMITER.reset()
         cases = [
             ('127.0.0.1:8765', 'http://127.0.0.1:8765', True),
             ('localhost:8765', 'http://localhost:8765', True),
@@ -42,24 +51,103 @@ class WebTests(unittest.TestCase):
         for host, origin, allowed in cases:
             with self.subTest(host=host, origin=origin):
                 handler = object.__new__(Handler)
+                handler.client_address = ('127.0.0.1', 50000)
                 handler.headers = Message()
                 handler.headers['Host'] = host
                 if origin is not None:
                     handler.headers['Origin'] = origin
-                handler.headers['Content-Length'] = '2'
-                handler.headers['Content-Type'] = 'application/json'
-                handler.rfile = BytesIO(b'{}')
-                handler.path = '/api/scenario'
+                handler.headers['Content-Length'] = '4'
+                handler.headers['Content-Type'] = 'application/octet-stream'
+                handler.rfile = BytesIO(b'PK\x03\x04')
+                handler.path = '/api/catalog'
                 handler.send_error = Mock()
                 handler.respond = Mock()
-                with patch('nkt_agent.web_server.scenario', return_value={}):
+                with patch('nkt_agent.web_server.search_book', return_value=[]):
                     handler.do_POST()
                 if allowed:
-                    handler.respond.assert_called_once_with(200, {})
+                    handler.respond.assert_called_once_with(200, {'records': []})
                     handler.send_error.assert_not_called()
                 else:
                     handler.send_error.assert_called_once_with(403)
                     handler.respond.assert_not_called()
+
+    def test_post_allows_configured_https_origin(self):
+        from nkt_agent.web_server import Handler
+        CATALOG_LIMITER.reset()
+        with patch.dict('os.environ', {'NKT_ALLOWED_ORIGINS': 'https://w-nasos.duckdns.org'}, clear=False):
+            for host, origin, allowed in (
+                ('w-nasos.duckdns.org', 'https://w-nasos.duckdns.org', True),
+                ('w-nasos.duckdns.org', 'http://w-nasos.duckdns.org', False),
+                ('evil.example', 'https://evil.example', False),
+            ):
+                with self.subTest(host=host, origin=origin):
+                    handler = object.__new__(Handler)
+                    handler.client_address = ('127.0.0.1', 50000)
+                    handler.headers = Message()
+                    handler.headers['Host'] = host
+                    handler.headers['Origin'] = origin
+                    handler.headers['Content-Length'] = '4'
+                    handler.headers['Content-Type'] = 'application/octet-stream'
+                    handler.rfile = BytesIO(b'PK\x03\x04')
+                    handler.path = '/api/catalog'
+                    handler.send_error = Mock()
+                    handler.respond = Mock()
+                    with patch('nkt_agent.web_server.search_book', return_value=[]):
+                        handler.do_POST()
+                    if allowed:
+                        handler.respond.assert_called_once_with(200, {'records': []})
+                        handler.send_error.assert_not_called()
+                    else:
+                        handler.send_error.assert_called_once_with(403)
+                        handler.respond.assert_not_called()
+
+    def test_removed_and_unknown_post_endpoints_return_404(self):
+        from nkt_agent.web_server import Handler
+        for endpoint in ('/api/search', '/api/scenario', '/docs', '/openapi.json', '/admin'):
+            with self.subTest(endpoint=endpoint):
+                handler = object.__new__(Handler)
+                handler.client_address = ('127.0.0.1', 50000)
+                handler.headers = Message()
+                handler.headers['Host'] = '127.0.0.1:8765'
+                handler.headers['Origin'] = 'http://127.0.0.1:8765'
+                handler.path = endpoint
+                handler.send_error = Mock()
+                handler.respond = Mock()
+                handler.do_POST()
+                handler.send_error.assert_called_once_with(404)
+
+    def test_static_request_blocks_sensitive_paths_maps_and_traversal(self):
+        for unsafe in (
+            '/docs',
+            '/redoc',
+            '/openapi.json',
+            '/swagger',
+            '/.env',
+            '/.git/config',
+            '/../nkt_agent/web_server.py',
+            '/assets/index.js.map',
+            '/assets/',
+            '/fonts/',
+            '/%2e%2e/Dockerfile',
+        ):
+            with self.subTest(path=unsafe):
+                self.assertFalse(_is_safe_static_request(unsafe))
+
+    def test_rate_limiter_enforces_quota(self):
+        limiter = SlidingWindowLimiter(limit=2, window_sec=60)
+        self.assertEqual(limiter.allow('203.0.113.10')[0], True)
+        self.assertEqual(limiter.allow('203.0.113.10')[0], True)
+        allowed, retry_after = limiter.allow('203.0.113.10')
+        self.assertFalse(allowed)
+        self.assertGreaterEqual(retry_after, 1)
+        self.assertEqual(limiter.allow('203.0.113.11')[0], True)
+
+    def test_zip_slip_inside_xlsx_is_rejected(self):
+        output = BytesIO()
+        with ZipFile(output, 'w', ZIP_DEFLATED) as zf:
+            zf.writestr('../evil.xml', '<root/>')
+        with self.assertRaises(InputError):
+            search_book(output.getvalue())
 
     def test_exact_lookup_duplicates_and_non_numeric(self):
         rows = search_book(book([['N_1', 'C04_1', 6.1], ['N_2', 'C04_1', 'комб.'], ['N_3', 'C04_10', None]]), 'C04_1')
@@ -122,11 +210,14 @@ class WebTests(unittest.TestCase):
         self.assertEqual(second['recordedRate'], 1000)
         self.assertEqual(forecast['rate'], 2)
         self.assertEqual(forecast['referenceRates'], (1, 2, 3))
-        self.assertIsNone(forecast['limit'])
+        self.assertAlmostEqual(forecast['limit'], 6.0 * 0.88)
+        self.assertEqual(forecast['criticalThinningPercent'], 12)
+        self.assertAlmostEqual(forecast['daysToLimit'], (6.0 - 6.0 * 0.88) / 2 * 365)
         self.assertIsNone(forecast['result']['crossing_date'])
-        for horizon in forecast['result']['scenarios']:
-            self.assertIsNone(horizon['days_to_limit'])
-            self.assertIsNone(horizon['reaches_limit_by_horizon_under_assumptions'])
+        expected_reaches = [False, True, True]
+        for horizon, reaches in zip(forecast['result']['scenarios'], expected_reaches):
+            self.assertAlmostEqual(horizon['days_to_limit'], (6.0 - 6.0 * 0.88) / 2 * 365)
+            self.assertIs(horizon['reaches_limit_by_horizon_under_assumptions'], reaches)
             self.assertIsNone(horizon['probability_reaching_limit_by_horizon'])
         self.assertAlmostEqual(forecast['result']['scenarios'][0]['wall_at_horizon_mm'], 6 - 2 * 90 / 365)
 
@@ -151,22 +242,8 @@ class WebTests(unittest.TestCase):
             with self.assertRaises(InputError):
                 search_book(output.getvalue(), 'C04_1')
 
-    def test_scenario_and_missing_values(self):
-        result = scenario({'current': 6, 'limit': 5, 'rate': 1, 'date': '2026-01-01'})
-        self.assertEqual(result['scenarios'][0]['days_to_limit'], 365)
-        self.assertEqual(result['crossing_date'], '2027-01-01')
-        self.assertIsNone(scenario({'current': 6, 'limit': 5, 'rate': 0})['scenarios'][0]['days_to_limit'])
-        for payload in ({'current': 6, 'limit': '', 'rate': 0}, {'current': 6, 'limit': 5, 'rate': -1}, {'current': 6, 'limit': 5, 'rate': 'nan'}):
-            with self.assertRaises(InputError):
-                scenario(payload)
-
-
-if __name__ == '__main__':
-    unittest.main()
-
 class WebClassifierTests(unittest.TestCase):
     def test_selected_row_only_and_no_outcome_leak(self):
-        from unittest.mock import patch
         from nkt_agent.features import FEATURE_COLUMNS
         from nkt_agent.web_server import classify_book, WELL
         wb = Workbook()
@@ -185,3 +262,7 @@ class WebClassifierTests(unittest.TestCase):
         from nkt_agent.web_server import classify_book
         with self.assertRaisesRegex(InputError, 'столбцы признаков'):
             classify_book(book([['N', 'A', 6.1]]), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

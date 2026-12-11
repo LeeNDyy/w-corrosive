@@ -29,29 +29,31 @@ def classify(features, well):
     python = Path(os.environ.get('NKT_TABPFN_PYTHON', ROOT / '.venv-tabpfn' / 'bin' / 'python')).expanduser()
     checkpoint = Path(os.environ.get('NKT_TABPFN_CHECKPOINT', Path.home() / '.local/share/w-corrosive/models/tabpfn-v2-classifier.ckpt')).expanduser()
     if not python.is_file() or not checkpoint.is_file():
-        raise InputError('TabPFN v2 недоступен: подготовьте отдельное окружение и локальные веса по инструкции README.')
+        raise InputError('Сервис классификации временно недоступен')
     with _lock:
         if _process is None or _process.poll() is not None:
-            env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', OMP_NUM_THREADS='1')
+            threads = os.environ.get('NKT_TABPFN_THREADS', '1')
+            env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+                       OMP_NUM_THREADS=threads, MKL_NUM_THREADS=threads)
             try:
                 _process = subprocess.Popen([str(python), '-u', '-m', 'nkt_agent.web_classifier', str(checkpoint)],
                     cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
             except OSError as exc:
-                raise InputError('Не удалось запустить окружение TabPFN v2. См. README.') from exc
+                raise InputError('Сервис классификации временно недоступен') from exc
         try:
             _process.stdin.write(json.dumps({'features': features, 'well': well}, ensure_ascii=False, allow_nan=False) + '\n')
             _process.stdin.flush()
             if not select.select([_process.stdout], [], [], 600)[0]:
                 stop()
-                raise InputError('Время ожидания TabPFN истекло; проверьте доступную память и CPU.')
+                raise InputError('Превышено время ожидания классификации. Повторите попытку позже.')
             line = _process.stdout.readline()
             if not line:
                 stop()
-                raise InputError('Процесс TabPFN завершился. Проверьте окружение и журнал сервера.')
+                raise InputError('Сервис классификации временно недоступен. Повторите попытку.')
             result = json.loads(line)
         except (BrokenPipeError, OSError, ValueError) as exc:
             stop()
-            raise InputError('Ошибка локального процесса TabPFN. Проверьте журнал сервера.') from exc
+            raise InputError('Ошибка сервиса классификации. Повторите попытку позже.') from exc
         if 'error' in result:
-            raise InputError('TabPFN v2: ' + result['error'])
+            raise InputError('Не удалось выполнить классификацию выбранной записи')
         return result

@@ -1,31 +1,127 @@
-"""Локальный сервер веб-прототипа; загруженная книга не сохраняется."""
-from datetime import date, timedelta
+"""Защищённый HTTP-сервер веб-приложения; загруженная книга не сохраняется на диск."""
+from collections import deque
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+import ipaddress
 import json
 import os
-import re
 from pathlib import Path
+import re
 from statistics import median
-from urllib.parse import parse_qs, urlsplit
-from zipfile import ZipFile, BadZipFile
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, unquote, urlsplit
+from zipfile import ZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.cell import column_index_from_string
 from openpyxl.xml.functions import iterparse
-from .analysis import FIELD, InputError, TARGET, WELL
-from .thinning import thinning_scenario
-from .well_rate import LIQUID_RATE, WATER_CUT, ReferenceRates, numeric_cell
-from .features import FEATURE_COLUMNS
+
 from . import web_model_client
+from .analysis import FIELD, InputError, TARGET, WELL
+from .features import FEATURE_COLUMNS
+from .thinning import CRITICAL_THINNING_PERCENT, CRITICAL_THINNING_RATIO, critical_wall_limit, thinning_scenario
+from .well_rate import LIQUID_RATE, WATER_CUT, ReferenceRates, numeric_cell
 
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_UNPACKED = 100 * 1024 * 1024
+MAX_ZIP_ENTRIES = 200
 MAX_ROWS = 10000
 MAX_COLUMNS = 200
+SOCKET_READ_TIMEOUT_SEC = 30
 WALL = 'Толщина стенки НКТ, мм'
 RECORD = '№'
 HORIZONS = (90, 180, 365)
+WEB_DIST = (Path(__file__).resolve().parent.parent / 'web' / 'dist').resolve()
+
+# Запрещённые служебные и чувствительные префиксы/суффиксы
+BLOCKED_PREFIXES = ('/docs', '/redoc', '/openapi', '/swagger', '/admin', '/debug', '/metrics', '/status')
+BLOCKED_EXTENSIONS = ('.map', '.py', '.pyc', '.env', '.ckpt', '.sh', '.yaml', '.yml', '.md', '.txt', '.log')
+STATIC_CACHE_PREFIXES = ('/assets/', '/fonts/')
+STATIC_CACHE_EXTENSIONS = ('.webp', '.jpg', '.jpeg', '.png', '.woff2', '.svg', '.ico')
+
+CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+
+class SlidingWindowLimiter:
+    """Потокобезопасный per-IP rate limiter с автоочисткой неактивных ключей."""
+
+    def __init__(self, limit, window_sec=60, max_keys=4096):
+        self.limit = limit
+        self.window_sec = window_sec
+        self.max_keys = max_keys
+        self._lock = threading.Lock()
+        self._hits = {}
+
+    def allow(self, key):
+        now = time.monotonic()
+        cutoff = now - self.window_sec
+        with self._lock:
+            if len(self._hits) >= self.max_keys and key not in self._hits:
+                stale = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+                for k in stale:
+                    del self._hits[k]
+                if len(self._hits) >= self.max_keys:
+                    oldest = min(self._hits, key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0)
+                    del self._hits[oldest]
+            q = self._hits.setdefault(key, deque())
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= self.limit:
+                retry_after = max(1, int(self.window_sec - (now - q[0])) + 1)
+                return False, retry_after
+            q.append(now)
+            return True, 0
+
+    def reset(self):
+        with self._lock:
+            self._hits.clear()
+
+
+STATIC_LIMITER = SlidingWindowLimiter(limit=int(os.environ.get('NKT_RATE_STATIC_RPM', '300')), window_sec=60)
+CATALOG_LIMITER = SlidingWindowLimiter(limit=int(os.environ.get('NKT_RATE_CATALOG_RPM', '20')), window_sec=60)
+CLASSIFY_LIMITER = SlidingWindowLimiter(limit=int(os.environ.get('NKT_RATE_CLASSIFY_RPM', '20')), window_sec=60)
+CATALOG_SEMAPHORE = threading.BoundedSemaphore(int(os.environ.get('NKT_MAX_CONCURRENT_CATALOG', '4')))
+CLASSIFY_SEMAPHORE = threading.BoundedSemaphore(int(os.environ.get('NKT_MAX_CONCURRENT_CLASSIFY', '4')))
+
+
+def _is_trusted_proxy(ip_str):
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
+def _validate_zip_archive(content):
+    """Проверить сигнатуру ZIP, лимит файлов, отсутствие path traversal и zip-бомбы."""
+    if not isinstance(content, (bytes, bytearray)) or len(content) < 4 or content[:4] != b'PK\x03\x04':
+        raise InputError('Файл должен быть корректной книгой Excel (.xlsx)')
+    with ZipFile(BytesIO(content)) as archive:
+        entries = archive.infolist()
+        if not entries or len(entries) > MAX_ZIP_ENTRIES:
+            raise InputError('Архив книги содержит недопустимое число файлов')
+        total_unpacked = 0
+        for item in entries:
+            name = item.filename
+            if name.startswith('/') or name.startswith('\\') or '..' in name.replace('\\', '/').split('/'):
+                raise InputError('Обнаружен недопустимый путь внутри архива книги')
+            total_unpacked += item.file_size
+            if total_unpacked > MAX_UNPACKED:
+                raise InputError('Распакованная книга слишком велика')
+        validate_sheet_xml(archive)
 
 
 def validate_sheet_xml(archive):
@@ -63,10 +159,7 @@ def search_book(content, well=None):
     if well is not None and not (well := well.strip()):
         raise InputError('Укажите код скважины')
     try:
-        with ZipFile(BytesIO(content)) as archive:
-            if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED:
-                raise InputError('Распакованная книга слишком велика')
-            validate_sheet_xml(archive)
+        _validate_zip_archive(content)
         book = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
         try:
             if 'данные' not in book.sheetnames:
@@ -100,18 +193,21 @@ def search_book(content, well=None):
                 liquid_rate = numeric_cell(row[liquid_column]) if liquid_column is not None else None
                 water_cut = numeric_cell(row[water_column]) if water_column is not None else None
                 corrosion = numeric_cell(row[corrosion_column]) if corrosion_column is not None else None
-                item = {'row': row_number, 'record': str(row[i]) if row[i] is not None else 'не указан',
-                               'well': code,
-                               'thickness': value if value is not None and value > 0 else None,
-                               'raw': str(raw) if raw is not None else '',
-                               'liquidRate': liquid_rate if liquid_rate is not None and liquid_rate >= 0 else None,
-                               'waterCut': water_cut if water_cut is not None and 0 <= water_cut <= 100 else None,
-                               'corrosionObserved': bool(corrosion) if corrosion in (0, 1) else None,
-                               'recordedRate': references.recorded_rate(row)}
+                item = {
+                    'row': row_number,
+                    'record': str(row[i]) if row[i] is not None else 'не указан',
+                    'well': code,
+                    'thickness': value if value is not None and value > 0 else None,
+                    'raw': str(raw) if raw is not None else '',
+                    'liquidRate': liquid_rate if liquid_rate is not None and liquid_rate >= 0 else None,
+                    'waterCut': water_cut if water_cut is not None and 0 <= water_cut <= 100 else None,
+                    'corrosionObserved': bool(corrosion) if corrosion in (0, 1) else None,
+                    'recordedRate': references.recorded_rate(row),
+                }
                 for key, column in extra_columns.items():
                     item[key] = str(row[column]).strip() if row[column] is not None else None
                 matches.append((item, references.values(row)))
-            reference_wells = {code for code, _, _ in references.rows}
+            reference_wells = {row[0] for row in references.rows}
             scales_by_well = {None: references.scales()} if matches else {}
             result = []
             for item, features in matches:
@@ -138,10 +234,7 @@ def classify_book(content, row_number):
     if not isinstance(row_number, int) or row_number < 2 or row_number > MAX_ROWS:
         raise InputError('Выберите допустимую строку книги')
     try:
-        with ZipFile(BytesIO(content)) as archive:
-            if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED:
-                raise InputError('Распакованная книга слишком велика')
-            validate_sheet_xml(archive)
+        _validate_zip_archive(content)
         book = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
         try:
             if 'данные' not in book.sheetnames:
@@ -152,7 +245,7 @@ def classify_book(content, row_number):
             headers = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True))
             required = (*FEATURE_COLUMNS, WELL)
             if any(headers.count(name) != 1 for name in required):
-                raise InputError('Для TabPFN нужны уникальные столбцы признаков T04 и код скважины. См. README.')
+                raise InputError('В книге отсутствуют обязательные столбцы признаков для классификации')
             row = next(sheet.iter_rows(min_row=row_number, max_row=row_number, values_only=True))
             well = row[headers.index(WELL)]
             if not isinstance(well, str) or not well.strip():
@@ -167,90 +260,245 @@ def classify_book(content, row_number):
         raise InputError('Не удалось прочитать выбранную строку XLSX для классификации') from exc
 
 
-def automatic_scenario(thickness, rates):
+def automatic_scenario(thickness, rates, critical_ratio=CRITICAL_THINNING_RATIO):
     if thickness is None or not rates:
         return None
     rate = median(rates)
-    results = [thinning_scenario(thickness, None, rate, days) for days in HORIZONS]
-    return {'current': thickness, 'rate': rate, 'limit': None, 'referenceRates': rates,
-            'result': {'scenarios': results, 'crossing_date': None}}
+    limit = critical_wall_limit(thickness, critical_ratio)
+    results = [thinning_scenario(thickness, limit, rate, days) for days in HORIZONS]
+    return {
+        'current': thickness,
+        'rate': rate,
+        'limit': limit,
+        'criticalThinningPercent': round(critical_ratio * 100, 2) if critical_ratio != CRITICAL_THINNING_RATIO else CRITICAL_THINNING_PERCENT,
+        'daysToLimit': results[0]['days_to_limit'],
+        'referenceRates': rates,
+        'result': {'scenarios': results, 'crossing_date': None},
+    }
 
 
-def scenario(payload):
-    if not isinstance(payload, dict):
-        raise InputError('Ожидается объект с параметрами расчёта')
+def _allowed_post_pairs():
+    pairs = {
+        ('127.0.0.1:8765', 'http://127.0.0.1:8765'),
+        ('localhost:8765', 'http://localhost:8765'),
+    }
+    raw = os.environ.get('NKT_ALLOWED_ORIGINS', '')
+    for item in raw.split(','):
+        origin = item.strip().rstrip('/')
+        if not origin:
+            continue
+        parsed = urlsplit(origin)
+        if parsed.scheme in ('http', 'https') and parsed.netloc:
+            pairs.add((parsed.netloc, f'{parsed.scheme}://{parsed.netloc}'))
+    return pairs
+
+
+def _is_safe_static_request(raw_path):
+    """Проверить GET-путь на path traversal, скрытые файлы и служебные эндпоинты."""
+    decoded = unquote(urlsplit(raw_path).path)
+    if '\x00' in decoded or '\\' in decoded:
+        return False
+    lower = decoded.lower()
+    if any(lower == p or lower.startswith(p + '/') or lower.startswith(p + '.') for p in BLOCKED_PREFIXES):
+        return False
+    if any(lower.endswith(ext) for ext in BLOCKED_EXTENSIONS):
+        return False
+    segments = [seg for seg in decoded.split('/') if seg]
+    if any(seg.startswith('.') or seg in ('..', '.') for seg in segments):
+        return False
+    if not segments:
+        target = (WEB_DIST / 'index.html').resolve()
+    else:
+        target = (WEB_DIST / Path(*segments)).resolve()
     try:
-        current, limit, rate = (float(payload[k]) for k in ('current', 'limit', 'rate'))
-        results = [thinning_scenario(current, limit, rate, days) for days in HORIZONS]
-        crossing = results[0]['days_to_limit']
-        crossing_date = None
-        if payload.get('date'):
-            start = date.fromisoformat(payload['date'])
-            if crossing is not None:
-                try:
-                    crossing_date = (start + timedelta(days=round(crossing))).isoformat()
-                except OverflowError:
-                    pass
-        return {'scenarios': results, 'crossing_date': crossing_date}
-    except (KeyError, TypeError, ValueError, OverflowError) as exc:
-        raise InputError('Проверьте толщину, порог, скорость и дату: нужны допустимые числовые значения') from exc
+        target.relative_to(WEB_DIST)
+    except ValueError:
+        return False
+    return target.is_file()
 
 
 class Handler(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.webp': 'image/webp'}
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        '.webp': 'image/webp',
+        '.woff2': 'font/woff2',
+    }
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(Path(__file__).resolve().parent.parent / 'web' / 'dist'), **kwargs)
+        super().__init__(*args, directory=str(WEB_DIST), **kwargs)
+
+    def setup(self):
+        super().setup()
+        if hasattr(self, 'request') and self.request is not None:
+            self.request.settimeout(SOCKET_READ_TIMEOUT_SEC)
+
+    def version_string(self):
+        return ''
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == 'server':
+            return
+        super().send_header(keyword, value)
+
+    def _client_ip(self):
+        peer = self.client_address[0] if getattr(self, 'client_address', None) else '127.0.0.1'
+        if _is_trusted_proxy(peer):
+            forwarded = self.headers.get('X-Forwarded-For', '')
+            if forwarded:
+                first = forwarded.split(',')[0].strip()
+                if first:
+                    return first
+            real_ip = self.headers.get('X-Real-IP', '').strip()
+            if real_ip:
+                return real_ip
+        return peer
 
     def end_headers(self):
-        self.send_header('Cache-Control', 'no-store')
+        req_path = urlsplit(getattr(self, 'path', '/')).path.lower()
+        is_immutable_static = (
+            any(req_path.startswith(p) for p in STATIC_CACHE_PREFIXES)
+            or any(req_path.endswith(ext) for ext in STATIC_CACHE_EXTENSIONS)
+        )
+        self.send_header('Cache-Control', 'public, max-age=86400' if is_immutable_static else 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        self.send_header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy', CSP_HEADER)
         super().end_headers()
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
+    def send_error(self, code, message=None, explain=None):
+        """Отдавать строго нейтральный ответ без HTML-шаблонов, версий и внутренних путей."""
+        neutral = {
+            400: 'Некорректный запрос',
+            403: 'Доступ запрещён',
+            404: 'Ресурс не найден',
+            405: 'Метод не поддерживается',
+            413: 'Превышен максимальный размер файла',
+            429: 'Слишком много запросов. Повторите попытку позже.',
+            500: 'Внутренняя ошибка сервиса',
+            503: 'Сервис временно перегружен. Повторите попытку через несколько секунд.',
+        }
+        payload = json.dumps({'error': neutral.get(code, 'Ошибка запроса')}, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(payload)
+
+    def do_GET(self):
+        allowed, retry_after = STATIC_LIMITER.allow(self._client_ip())
+        if not allowed:
+            self.respond(429, {'error': 'Слишком много запросов. Повторите попытку позже.'}, retry_after=retry_after)
+            return
+        if not _is_safe_static_request(self.path):
+            self.send_error(404)
+            return
+        super().do_GET()
+
+    def do_HEAD(self):
+        allowed, retry_after = STATIC_LIMITER.allow(self._client_ip())
+        if not allowed:
+            self.send_error(429)
+            return
+        if not _is_safe_static_request(self.path):
+            self.send_error(404)
+            return
+        super().do_HEAD()
+
+    def do_PUT(self):
+        self.send_error(405)
+
+    def do_DELETE(self):
+        self.send_error(405)
+
+    def do_PATCH(self):
+        self.send_error(405)
+
+    def do_OPTIONS(self):
+        self.send_error(405)
+
+    def do_TRACE(self):
+        self.send_error(405)
 
     def do_POST(self):
         host = self.headers.get('Host', '')
-        if host not in ('127.0.0.1:8765', 'localhost:8765') or self.headers.get('Origin') not in (f'http://{host}',):
+        origin = self.headers.get('Origin')
+        if (host, origin) not in _allowed_post_pairs():
             self.send_error(403)
             return
-        try:
-            size = int(self.headers.get('Content-Length', '0'))
-            if size <= 0 or size > MAX_UPLOAD:
-                raise InputError('Размер запроса должен быть от 1 байта до 20 МБ')
-            content = self.rfile.read(size)
-            path = urlsplit(self.path)
-            if path.path in ('/api/search', '/api/catalog'):
-                if self.headers.get_content_type() != 'application/octet-stream':
-                    raise InputError('Ожидается файл XLSX')
-                well = parse_qs(path.query).get('well', [''])[0] if path.path == '/api/search' else None
-                result = {'records': search_book(content, well)}
-            elif path.path == '/api/classify':
-                if self.headers.get_content_type() != 'application/octet-stream':
-                    raise InputError('Ожидается файл XLSX')
-                row_number = int(parse_qs(path.query).get('row', ['0'])[0])
-                result = classify_book(content, row_number)
-            elif path.path == '/api/scenario':
-                if self.headers.get_content_type() != 'application/json':
-                    raise InputError('Ожидаются параметры расчёта')
-                result = scenario(json.loads(content))
-            else:
-                self.send_error(404)
-                return
-            self.respond(200, result)
-        except (InputError, ValueError, json.JSONDecodeError) as exc:
-            self.respond(400, {'error': str(exc)})
 
-    def respond(self, status, data):
+        path = urlsplit(self.path)
+        if path.path not in ('/api/catalog', '/api/classify'):
+            self.send_error(404)
+            return
+
+        client_ip = self._client_ip()
+        limiter = CATALOG_LIMITER if path.path == '/api/catalog' else CLASSIFY_LIMITER
+        allowed, retry_after = limiter.allow(client_ip)
+        if not allowed:
+            self.respond(429, {'error': 'Слишком много запросов. Подождите несколько секунд.'}, retry_after=retry_after)
+            return
+
+        sem = CATALOG_SEMAPHORE if path.path == '/api/catalog' else CLASSIFY_SEMAPHORE
+        if not sem.acquire(blocking=False):
+            self.respond(503, {'error': 'Сервис обрабатывает другие запросы. Повторите через несколько секунд.'}, retry_after=5)
+            return
+
+        try:
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+            except ValueError:
+                raise InputError('Некорректный заголовок размера запроса')
+            if size <= 0:
+                raise InputError('Размер запроса должен быть больше 0 байт')
+            if size > MAX_UPLOAD:
+                self.respond(413, {'error': 'Размер файла превышает лимит 20 МБ'})
+                return
+            if self.headers.get_content_type() != 'application/octet-stream':
+                raise InputError('Ожидается файл XLSX')
+            content = self.rfile.read(size)
+            if len(content) != size:
+                raise InputError('Файл передан не полностью')
+
+            if path.path == '/api/catalog':
+                result = {'records': search_book(content, None)}
+            else:
+                raw_row = parse_qs(path.query).get('row', [''])[0]
+                if not re.fullmatch(r'[1-9][0-9]{0,4}', raw_row):
+                    raise InputError('Выберите допустимую строку книги')
+                result = classify_book(content, int(raw_row))
+            self.respond(200, result)
+        except InputError as exc:
+            self.respond(400, {'error': str(exc)})
+        except Exception:
+            print('Unhandled server error in POST', path.path, file=sys.stderr, flush=True)
+            self.respond(500, {'error': 'Внутренняя ошибка сервиса. Повторите попытку позже.'})
+        finally:
+            sem.release()
+
+    def respond(self, status, data, *, retry_after=None):
         body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
+        if retry_after is not None:
+            self.send_header('Retry-After', str(retry_after))
         self.end_headers()
         self.wfile.write(body)
 
 
 def main():
     print('Откройте http://127.0.0.1:8765/')
-    ThreadingHTTPServer((os.environ.get('NKT_WEB_HOST', '127.0.0.1'), 8765), Handler).serve_forever()
+    server = ThreadingHTTPServer((os.environ.get('NKT_WEB_HOST', '127.0.0.1'), 8765), Handler)
+    server.daemon_threads = True
+    server.serve_forever()
 
 
 if __name__ == '__main__':
