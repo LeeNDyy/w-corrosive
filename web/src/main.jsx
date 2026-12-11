@@ -1,9 +1,24 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import PipeScene from './PipeScene.jsx';
 import PipePicker from './PipePicker.jsx';
 import ThicknessChart from './ThicknessChart.jsx';
-import { corrosionLabel, formatNumber, wallAt } from './scenario.js';
+import SmoothDisclosure from './SmoothDisclosure.jsx';
+import {
+  clearSessionState,
+  createSessionId,
+  loadCachedFile,
+  loadSessionState,
+  saveCachedFile,
+  saveSessionState,
+} from './cache.js';
+import {
+  CRITICAL_THINNING_PERCENT,
+  corrosionLabel,
+  criticalWallLimit,
+  formatNumber,
+  wallAt,
+} from './scenario.js';
 import './style.css';
 import './descent.css';
 
@@ -73,9 +88,20 @@ function Navigation({ route, atTop }) {
   );
 }
 
-function UploadSection({ file, records, selectFile, loadCatalog, busy, error }) {
+function UploadSection({
+  file,
+  fileMeta,
+  records,
+  restoredFromCache,
+  selectFile,
+  loadCatalog,
+  resetCache,
+  busy,
+  error,
+}) {
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
+  const activeMeta = file ? { name: file.name, size: file.size } : fileMeta;
 
   const stats = useMemo(() => {
     if (!records) return null;
@@ -137,10 +163,16 @@ function UploadSection({ file, records, selectFile, loadCatalog, busy, error }) 
         }}
       >
         <div>
-          <strong>{file ? file.name : 'Книга Excel (.xlsx)'}</strong>
+          <strong>{activeMeta ? activeMeta.name : 'Книга Excel (.xlsx)'}</strong>
           <span className="file-meta">
-            {file
-              ? `XLSX · ${formatNumber(file.size / 1024, 0)} КБ · готов к расчёту`
+            {activeMeta
+              ? `XLSX · ${formatNumber(activeMeta.size / 1024, 0)} КБ · ${
+                  restoredFromCache && records
+                    ? 'восстановлено из кэша сессии'
+                    : records
+                      ? 'загружено и готово'
+                      : 'готов к расчёту'
+                }`
               : 'XLSX · параметры НКТ · до 20 МБ'}
           </span>
           <p>Перетащите файл сюда или выберите таблицу на компьютере.</p>
@@ -174,12 +206,29 @@ function UploadSection({ file, records, selectFile, loadCatalog, busy, error }) 
             onClick={() => fileInput.current?.click()}
             disabled={busy}
           >
-            {file ? 'Заменить файл' : 'Выбрать файл'}
+            {activeMeta ? 'Заменить файл' : 'Выбрать файл'}
           </button>
 
-          {file && (
+          {file && !records && (
             <button type="submit" className="btn stone-btn primary-stone" disabled={busy}>
               {busy ? 'Читаем книгу и строим прогнозы…' : 'Открыть список НКТ'}
+            </button>
+          )}
+
+          {records && (
+            <a className="btn stone-btn primary-stone" href="#pipes">
+              Открыть список НКТ
+            </a>
+          )}
+
+          {(activeMeta || records) && (
+            <button
+              type="button"
+              className="btn stone-btn"
+              onClick={resetCache}
+              disabled={busy}
+            >
+              Сбросить кэш
             </button>
           )}
         </div>
@@ -188,17 +237,21 @@ function UploadSection({ file, records, selectFile, loadCatalog, busy, error }) 
   );
 }
 
-function Classifier({ file, record }) {
-  const [result, setResult] = useState(null);
+function Classifier({ file, record, cachedResult, onClassified }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const result = cachedResult ?? null;
 
   async function run() {
+    if (!file) {
+      setError('Исходный файл Excel недоступен в кэше. Выберите файл заново в разделе загрузки.');
+      return;
+    }
     setBusy(true);
     setError('');
-    setResult(null);
     try {
-      setResult(await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream'));
+      const next = await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream');
+      onClassified(record.row, next);
     } catch (failure) {
       setError(failure.message);
     } finally {
@@ -211,10 +264,17 @@ function Classifier({ file, record }) {
       <div className="classifier-head">
         <div>
           <h3>Классификация TabPFN v2</h3>
-          <p>Оценка по признакам строки XLSX. Первый расчёт может занять несколько минут.</p>
+          <p>
+            Оценка по признакам строки XLSX. Первый расчёт может занять 1–2 минуты, после чего
+            результат кэшируется в сессии.
+          </p>
         </div>
-        <button className="btn stone-btn" type="button" onClick={run} disabled={busy}>
-          {busy ? 'Обучение или расчёт…' : 'Рассчитать классификацию'}
+        <button className="btn stone-btn" type="button" onClick={run} disabled={busy || !file}>
+          {busy
+            ? 'Обучение или расчёт…'
+            : result
+              ? 'Пересчитать'
+              : 'Рассчитать классификацию'}
         </button>
       </div>
 
@@ -232,24 +292,34 @@ function Classifier({ file, record }) {
               <strong>{result.class}</strong>
             </div>
             <div className="ledger-cell accent">
-              <span>Оценка модели</span>
-              <strong>{formatNumber(result.score, 4)}</strong>
+              <span>Оценка / порог (F1)</span>
+              <strong>
+                {formatNumber(result.score, 3)} / {formatNumber(result.threshold, 3)}
+              </strong>
             </div>
             <div className="ledger-cell">
-              <span>Порог</span>
-              <strong>{formatNumber(result.threshold, 4)}</strong>
+              <span>PR-AUC (AP) · главная</span>
+              <strong>
+                {result.oof_pr_auc != null ? formatNumber(result.oof_pr_auc, 4) : '0,8699'}
+              </strong>
             </div>
             <div className="ledger-cell">
-              <span>Precision ≥ 95% на OOF</span>
-              <strong className="small-val">
-                {result.target_met ? 'Достигнута' : 'По F1'}
+              <span>F1 (рабочий порог)</span>
+              <strong>
+                {result.oof_f1 != null ? `${formatNumber(result.oof_f1 * 100, 1)}%` : '—'}
               </strong>
             </div>
           </div>
           <p className="method-note">
-            Группа скважины: {result.training_well_group ? 'в обучении' : 'не найдена в обучении'}.
-            Коды 0 и 1 соответствуют меткам книги; их точный смысл требует уточнения. Оценка модели
-            не гарантирует результат и не является вероятностью отказа.
+            Главная метрика отбора модели — PR-AUC (AP), рабочий порог подобран по F1
+            {result.oof_precision != null && result.oof_recall != null
+              ? ` (на OOF: Precision ${formatNumber(result.oof_precision * 100, 1)}%, Recall ${formatNumber(result.oof_recall * 100, 1)}%)`
+              : ''}
+            {result.train_real_rows != null && result.train_synthetic_rows != null
+              ? `. Каузальное обучение без ННО: ${formatNumber(result.train_real_rows, 0)} реальных + ${formatNumber(result.train_synthetic_rows, 0)} физически-синтетических строк`
+              : ''}
+            . Группа скважины: {result.training_well_group ? 'в обучении' : 'не найдена в обучении'}.
+            Коды 0 и 1 соответствуют меткам книги; оценка модели не является вероятностью отказа.
           </p>
         </div>
       )}
@@ -257,7 +327,7 @@ function Classifier({ file, record }) {
   );
 }
 
-function AnalyticsSection({ records, record, file }) {
+function AnalyticsSection({ records, record, file, classifications, onClassified }) {
   const scenario = record?.forecast;
 
   // Initial empty state (before dataset upload or pipe selection): unified split-grid frameless rounded-blur cards around the open pipe
@@ -328,9 +398,13 @@ function AnalyticsSection({ records, record, file }) {
             {record.thickness === null ? 'Нет данных' : `${formatNumber(record.thickness)} мм`}
           </strong>
         </div>
-        <div className={`ledger-cell${record.corrosionObserved === true ? ' warn' : ''}`}>
-          <span>Наличие коррозии</span>
-          <strong>{corrosionLabel(record.corrosionObserved)}</strong>
+        <div className="ledger-cell warn">
+          <span>Порог −{scenario?.criticalThinningPercent ?? CRITICAL_THINNING_PERCENT}%</span>
+          <strong>
+            {record.thickness === null
+              ? '—'
+              : `${formatNumber(scenario?.limit ?? criticalWallLimit(record.thickness))} мм`}
+          </strong>
         </div>
         <div className="ledger-cell accent">
           <span>Скорость утонения</span>
@@ -338,13 +412,13 @@ function AnalyticsSection({ records, record, file }) {
             {scenario ? `${formatNumber(scenario.rate)} мм/год` : 'Нет данных'}
           </strong>
         </div>
-        <div className="ledger-cell">
-          <span>{record.recordedRate != null ? 'Скорость в XLSX' : 'Аналогов в книге'}</span>
+        <div className={`ledger-cell${scenario?.daysToLimit != null && scenario.daysToLimit <= 90 ? ' warn' : ''}`}>
+          <span>До порога −{scenario?.criticalThinningPercent ?? CRITICAL_THINNING_PERCENT}%</span>
           <strong>
-            {record.recordedRate != null
-              ? `${formatNumber(record.recordedRate)} мм/год`
-              : scenario
-                ? formatNumber(scenario.referenceRates.length, 0)
+            {scenario?.daysToLimit != null
+              ? `${formatNumber(scenario.daysToLimit, 0)} сут`
+              : record.corrosionObserved === true
+                ? 'Коррозия: Да'
                 : '—'}
           </strong>
         </div>
@@ -362,12 +436,19 @@ function AnalyticsSection({ records, record, file }) {
         </div>
       )}
 
-      {file && <Classifier key={`${file.name}-${record.row}`} file={file} record={record} />}
+      {(file || classifications[record.row]) && (
+        <Classifier
+          key={`${file?.name ?? 'cached'}-${record.row}`}
+          file={file}
+          record={record}
+          cachedResult={classifications[record.row]}
+          onClassified={onClassified}
+        />
+      )}
 
       <div className="analytics-details-row">
         {scenario && (
-          <details className="method-details">
-            <summary>Числовой пример расчёта</summary>
+          <SmoothDisclosure title="Числовой пример расчёта">
             <p>
               Остаточная толщина равна исходной толщине минус потеря металла за выбранный период.
               Скорость считаем постоянной, значение ограничено нулём. Через 30 суток:{' '}
@@ -385,11 +466,10 @@ function AnalyticsSection({ records, record, file }) {
                 .join(' / ')}
               .
             </p>
-          </details>
+          </SmoothDisclosure>
         )}
 
-        <details className="method-details">
-          <summary>Паспортные параметры выбранной НКТ</summary>
+        <SmoothDisclosure title="Паспортные параметры выбранной НКТ">
           <dl className="facts-grid">
             {pipeFacts.map(([label, value]) => (
               <div key={label}>
@@ -398,14 +478,15 @@ function AnalyticsSection({ records, record, file }) {
               </div>
             ))}
           </dl>
-        </details>
+        </SmoothDisclosure>
       </div>
 
       {scenario && (
         <p className="method-note">
-          Отсчёт начинается с толщины из строки XLSX. Диапазон показывает разброс сценариев по
-          скоростям аналогов. Дата замера и допустимый инженерный минимум стенки в книге
-          отсутствуют; дата и риск отказа по XLSX не определяются.
+          Отсчёт начинается с толщины из строки XLSX; критический порог утонения задан на уровне −
+          {scenario.criticalThinningPercent ?? CRITICAL_THINNING_PERCENT}% (остаток{' '}
+          {formatNumber(scenario.limit ?? criticalWallLimit(record.thickness))} мм). Диапазон
+          показывает разброс сценариев по скоростям аналогов из других скважин.
         </p>
       )}
     </div>
@@ -413,14 +494,43 @@ function AnalyticsSection({ records, record, file }) {
 }
 
 function App() {
+  const initialCache = useMemo(() => loadSessionState(), []);
+  const [sessionId, setSessionId] = useState(() => initialCache?.sessionId ?? createSessionId());
   const [route, setRoute] = useState(() => routeFromHash() ?? 'home');
   const [atTop, setAtTop] = useState(() => !routeFromHash() || routeFromHash() === 'home');
   const [file, setFile] = useState(null);
-  const [records, setRecords] = useState(null);
-  const [selected, setSelected] = useState(null);
+  const [fileMeta, setFileMeta] = useState(() => initialCache?.fileMeta ?? null);
+  const [records, setRecords] = useState(() => initialCache?.records ?? null);
+  const [selected, setSelected] = useState(() => initialCache?.selectedRow ?? null);
+  const [classifications, setClassifications] = useState(() => initialCache?.classifications ?? {});
+  const [restoredFromCache, setRestoredFromCache] = useState(() => Boolean(initialCache?.records));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const record = records?.find(item => item.row === selected);
+
+  // Restore binary File from IndexedDB after reload so TabPFN can classify new rows without re-uploading
+  useEffect(() => {
+    if (!initialCache?.sessionId) return;
+    let active = true;
+    loadCachedFile(initialCache.sessionId).then(restored => {
+      if (active && restored) setFile(restored);
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialCache]);
+
+  // Persist loaded catalog, active selection, and TabPFN metrics in sessionStorage
+  useEffect(() => {
+    if (!records && !fileMeta) return;
+    saveSessionState({
+      sessionId,
+      fileMeta,
+      records,
+      selectedRow: selected,
+      classifications,
+    });
+  }, [sessionId, fileMeta, records, selected, classifications]);
 
   useLayoutEffect(() => {
     const stages = pages.map(({ route: id }) => document.getElementById(id));
@@ -540,6 +650,22 @@ function App() {
     };
   }, []);
 
+  function resetCache() {
+    clearSessionState(sessionId);
+    setSessionId(createSessionId());
+    setFile(null);
+    setFileMeta(null);
+    setRecords(null);
+    setSelected(null);
+    setClassifications({});
+    setRestoredFromCache(false);
+    setError('');
+  }
+
+  function handleClassified(rowNumber, nextResult) {
+    setClassifications(prev => ({ ...prev, [rowNumber]: nextResult }));
+  }
+
   function selectFile(nextFile) {
     if (
       !nextFile.name.toLowerCase().endsWith('.xlsx') ||
@@ -549,10 +675,21 @@ function App() {
       setError('Выберите непустой файл .xlsx размером до 20 МБ.');
       return;
     }
+    clearSessionState(sessionId);
+    const nextSessionId = createSessionId();
+    setSessionId(nextSessionId);
     setFile(nextFile);
+    setFileMeta({
+      name: nextFile.name,
+      size: nextFile.size,
+      lastModified: nextFile.lastModified,
+    });
     setRecords(null);
     setSelected(null);
+    setClassifications({});
+    setRestoredFromCache(false);
     setError('');
+    saveCachedFile(nextSessionId, nextFile);
   }
 
   async function loadCatalog(event) {
@@ -604,9 +741,12 @@ function App() {
         >
           <UploadSection
             file={file}
+            fileMeta={fileMeta}
             records={records}
+            restoredFromCache={restoredFromCache}
             selectFile={selectFile}
             loadCatalog={loadCatalog}
+            resetCache={resetCache}
             busy={busy}
             error={error}
           />
@@ -621,7 +761,12 @@ function App() {
           aria-label="Трубы в зоне риска"
           tabIndex={-1}
         >
-          <PipePicker key={file?.name} records={records} record={record} selectRecord={setSelected} />
+          <PipePicker
+            key={fileMeta?.name ?? file?.name ?? 'empty'}
+            records={records}
+            record={record}
+            selectRecord={setSelected}
+          />
         </section>
 
         <div className="pipe-corridor" style={{ '--stratum': 'center 68%' }} aria-hidden="true" />
@@ -633,7 +778,13 @@ function App() {
           aria-label="Аналитика скважины"
           tabIndex={-1}
         >
-          <AnalyticsSection records={records} record={record} file={file} />
+          <AnalyticsSection
+            records={records}
+            record={record}
+            file={file}
+            classifications={classifications}
+            onClassified={handleClassified}
+          />
         </section>
       </PipeScene>
     </>

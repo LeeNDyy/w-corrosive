@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { corrosionLabel, formatNumber } from './scenario.js';
+import { CRITICAL_THINNING_PERCENT, corrosionLabel, formatNumber } from './scenario.js';
+import SmoothDisclosure from './SmoothDisclosure.jsx';
 
-const wallAt90 = record => record.forecast?.result?.scenarios?.[0]?.wall_at_horizon_mm;
+const scenario90 = record => record.forecast?.result?.scenarios?.[0];
+const wallAt90 = record => scenario90(record)?.wall_at_horizon_mm;
 const TOP_COUNT = 15;
 const PAGE_SIZE = 20;
 
@@ -63,7 +65,7 @@ export default function PipePicker({ records, record, selectRecord }) {
 
   const subtitle = filter
     ? `Найдено записей: ${formatNumber(matching.length, 0)} из ${formatNumber(records.length, 0)}`
-    : `Топ-${TOP_COUNT} по риску утонения стенки на ближайшие 90 дней · всего ${formatNumber(records.length, 0)} записей`;
+    : `Топ-${TOP_COUNT} по риску утонения стенки за 90 дней (порог −${CRITICAL_THINNING_PERCENT}%) · всего ${formatNumber(records.length, 0)} записей`;
 
   return (
     <div className="swiss-sheet nkt-sheet">
@@ -107,9 +109,10 @@ export default function PipePicker({ records, record, selectRecord }) {
 
       <ul className="nkt-list">
         {matching.slice(0, limit).map((item, index) => {
-          const d90 = wallAt90(item);
+          const sc90 = scenario90(item);
+          const d90 = sc90?.wall_at_horizon_mm;
           const isSelected = record?.row === item.row;
-          const isCritical = d90 !== undefined && d90 <= 3.0;
+          const isCritical = Boolean(sc90?.reaches_limit_by_horizon_under_assumptions);
           const wellParts = [
             item.well ? `Скв. ${item.well}` : 'Без кода скважины',
             item.field || null,
@@ -166,15 +169,14 @@ export default function PipePicker({ records, record, selectRecord }) {
           </button>
         )}
 
-        <details className="method-details">
-          <summary>Как построен рейтинг</summary>
+        <SmoothDisclosure title="Как построен рейтинг">
           <p>
             Рейтинг начинается с наименьшей расчётной толщины через 90 суток. При равной толщине
             учитываются факт коррозии из книги и скорость утонения. Минимум линейной модели равен
             нулю. Прогноз доступен для {formatNumber(ranked.length, 0)} записей. Риск и срок
             отказа по XLSX не определяются.
           </p>
-        </details>
+        </SmoothDisclosure>
       </div>
     </div>
   );
