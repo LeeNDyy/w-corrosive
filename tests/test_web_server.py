@@ -263,6 +263,65 @@ class WebClassifierTests(unittest.TestCase):
         with self.assertRaisesRegex(InputError, 'столбцы признаков'):
             classify_book(book([['N', 'A', 6.1]]), 2)
 
+    def test_default_catalog_and_classify_cache_and_serve_default_workbook(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from nkt_agent.features import FEATURE_COLUMNS
+        from nkt_agent.web_server import (
+            CLASSIFY_LIMITER,
+            STATIC_LIMITER,
+            Handler,
+            reset_default_cache,
+        )
+
+        extra_features = [c for c in FEATURE_COLUMNS if c != 'Толщина стенки НКТ, мм']
+        wb = Workbook()
+        ws = wb.active
+        ws.title = 'данные'
+        ws.append(['№', 'Cкважина', 'Толщина стенки НКТ, мм', *extra_features])
+        ws.append(['N_1', 'C04_1', 5.5, *([None] * len(extra_features))])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample_path = Path(tmpdir) / 'demo.xlsx'
+            wb.save(sample_path)
+            reset_default_cache()
+            STATIC_LIMITER.reset()
+            CLASSIFY_LIMITER.reset()
+            with patch.dict('os.environ', {'NKT_DEFAULT_WORKBOOK': str(sample_path)}, clear=False):
+                # GET /api/default-catalog serves preloaded records and caches them
+                handler = object.__new__(Handler)
+                handler.client_address = ('127.0.0.1', 50000)
+                handler.headers = Message()
+                handler.path = '/api/default-catalog'
+                handler.command = 'GET'
+                handler.wfile = BytesIO()
+                handler.send_response = Mock()
+                handler.send_header = Mock()
+                handler.end_headers = Mock()
+                handler.send_error = Mock()
+                handler.do_GET()
+                handler.send_response.assert_called_once_with(200)
+                payload = json.loads(handler.wfile.getvalue().decode('utf-8'))
+                self.assertEqual(payload['name'], 'demo.xlsx')
+                self.assertEqual(len(payload['records']), 1)
+                self.assertEqual(payload['records'][0]['record'], 'N_1')
+
+                # POST /api/default-classify runs once and serves second request from cache
+                with patch('nkt_agent.web_server.web_model_client.classify', return_value={'class': 1, 'score': 0.8}) as mock_clf:
+                    for _ in range(2):
+                        post_handler = object.__new__(Handler)
+                        post_handler.client_address = ('127.0.0.1', 50000)
+                        post_handler.headers = Message()
+                        post_handler.headers['Host'] = '127.0.0.1:8765'
+                        post_handler.headers['Origin'] = 'http://127.0.0.1:8765'
+                        post_handler.path = '/api/default-classify?row=2'
+                        post_handler.send_error = Mock()
+                        post_handler.respond = Mock()
+                        post_handler.do_POST()
+                        post_handler.respond.assert_called_once_with(200, {'class': 1, 'score': 0.8})
+                    mock_clf.assert_called_once()
+            reset_default_cache()
+
 
 if __name__ == '__main__':
     unittest.main()

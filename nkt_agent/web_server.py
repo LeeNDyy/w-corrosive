@@ -33,7 +33,17 @@ SOCKET_READ_TIMEOUT_SEC = 30
 WALL = 'Толщина стенки НКТ, мм'
 RECORD = '№'
 HORIZONS = (90, 180, 365)
-WEB_DIST = (Path(__file__).resolve().parent.parent / 'web' / 'dist').resolve()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+WEB_DIST = (PROJECT_ROOT / 'web' / 'dist').resolve()
+DEFAULT_WORKBOOK_PATH = PROJECT_ROOT / 'input-data' / 'NKT case.xlsx'
+
+_DEFAULT_LOCK = threading.Lock()
+_DEFAULT_CACHE = {
+    'key': None,
+    'bytes': None,
+    'catalog_json': None,
+    'classify': {},
+}
 
 # Запрещённые служебные и чувствительные префиксы/суффиксы
 BLOCKED_PREFIXES = ('/docs', '/redoc', '/openapi', '/swagger', '/admin', '/debug', '/metrics', '/status')
@@ -277,6 +287,107 @@ def automatic_scenario(thickness, rates, critical_ratio=CRITICAL_THINNING_RATIO)
     }
 
 
+def _default_workbook_path():
+    custom = os.environ.get('NKT_DEFAULT_WORKBOOK', '').strip()
+    return Path(custom) if custom else DEFAULT_WORKBOOK_PATH
+
+
+def _load_default_workbook():
+    """Вернуть (cache_key, name, bytes) демонстрационной книги или None, если файла нет."""
+    path = _default_workbook_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if not path.is_file() or st.st_size <= 0 or st.st_size > MAX_UPLOAD:
+        return None
+    key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key and _DEFAULT_CACHE['bytes'] is not None:
+            return key, path.name, _DEFAULT_CACHE['bytes']
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return None
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] != key:
+            _DEFAULT_CACHE['key'] = key
+            _DEFAULT_CACHE['bytes'] = content
+            _DEFAULT_CACHE['catalog_json'] = None
+            _DEFAULT_CACHE['classify'] = {}
+    return key, path.name, content
+
+
+def get_default_catalog_json():
+    """Вернуть предсериализованный JSON каталога по умолчанию из памяти (кэш на время работы сервера)."""
+    loaded = _load_default_workbook()
+    if loaded is None:
+        return None
+    key, name, content = loaded
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key and _DEFAULT_CACHE['catalog_json'] is not None:
+            return _DEFAULT_CACHE['catalog_json']
+    records = search_book(content, None)
+    payload = json.dumps(
+        {'name': name, 'size': len(content), 'records': records},
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode('utf-8')
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key:
+            _DEFAULT_CACHE['catalog_json'] = payload
+    return payload
+
+
+def get_cached_default_classification(row_number):
+    """Быстрая проверка кэша TabPFN v2 для строки демонстрационной книги."""
+    loaded = _load_default_workbook()
+    if loaded is None:
+        return None
+    key = loaded[0]
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key:
+            return _DEFAULT_CACHE['classify'].get(row_number)
+    return None
+
+
+def classify_default_book(row_number):
+    """Классифицировать строку из демонстрационной книги с кэшированием по номеру строки."""
+    if not isinstance(row_number, int) or row_number < 2 or row_number > MAX_ROWS:
+        raise InputError('Выберите допустимую строку книги')
+    loaded = _load_default_workbook()
+    if loaded is None:
+        raise InputError('Демонстрационная книга недоступна на сервере')
+    key, _, content = loaded
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key and row_number in _DEFAULT_CACHE['classify']:
+            return _DEFAULT_CACHE['classify'][row_number]
+    result = classify_book(content, row_number)
+    with _DEFAULT_LOCK:
+        if _DEFAULT_CACHE['key'] == key:
+            _DEFAULT_CACHE['classify'][row_number] = result
+    return result
+
+
+def reset_default_cache():
+    with _DEFAULT_LOCK:
+        _DEFAULT_CACHE['key'] = None
+        _DEFAULT_CACHE['bytes'] = None
+        _DEFAULT_CACHE['catalog_json'] = None
+        _DEFAULT_CACHE['classify'] = {}
+
+
+def _warmup_default_catalog():
+    try:
+        payload = get_default_catalog_json()
+        if payload is None:
+            print(f'Default workbook not found or unreadable: {_default_workbook_path()}', file=sys.stderr, flush=True)
+        else:
+            print(f'Default workbook cached in memory ({len(payload)} bytes JSON)', flush=True)
+    except Exception as exc:
+        print('Default catalog warmup skipped:', exc, file=sys.stderr, flush=True)
+
+
 def _allowed_post_pairs():
     pairs = {
         ('127.0.0.1:8765', 'http://127.0.0.1:8765'),
@@ -359,7 +470,13 @@ class Handler(SimpleHTTPRequestHandler):
             any(req_path.startswith(p) for p in STATIC_CACHE_PREFIXES)
             or any(req_path.endswith(ext) for ext in STATIC_CACHE_EXTENSIONS)
         )
-        self.send_header('Cache-Control', 'public, max-age=86400' if is_immutable_static else 'no-store')
+        if req_path == '/api/default-catalog':
+            cache_control = 'public, max-age=300'
+        elif is_immutable_static:
+            cache_control = 'public, max-age=86400'
+        else:
+            cache_control = 'no-store'
+        self.send_header('Cache-Control', cache_control)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
@@ -397,6 +514,22 @@ class Handler(SimpleHTTPRequestHandler):
         if not allowed:
             self.respond(429, {'error': 'Слишком много запросов. Повторите попытку позже.'}, retry_after=retry_after)
             return
+        if urlsplit(self.path).path == '/api/default-catalog':
+            try:
+                body = get_default_catalog_json()
+            except Exception:
+                print('Unhandled server error in GET /api/default-catalog', file=sys.stderr, flush=True)
+                self.send_error(500)
+                return
+            if body is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if not _is_safe_static_request(self.path):
             self.send_error(404)
             return
@@ -406,6 +539,20 @@ class Handler(SimpleHTTPRequestHandler):
         allowed, retry_after = STATIC_LIMITER.allow(self._client_ip())
         if not allowed:
             self.send_error(429)
+            return
+        if urlsplit(self.path).path == '/api/default-catalog':
+            try:
+                body = get_default_catalog_json()
+            except Exception:
+                self.send_error(500)
+                return
+            if body is None:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
             return
         if not _is_safe_static_request(self.path):
             self.send_error(404)
@@ -435,11 +582,44 @@ class Handler(SimpleHTTPRequestHandler):
             return
 
         path = urlsplit(self.path)
-        if path.path not in ('/api/catalog', '/api/classify'):
+        if path.path not in ('/api/catalog', '/api/classify', '/api/default-classify'):
             self.send_error(404)
             return
 
         client_ip = self._client_ip()
+        if path.path == '/api/default-classify':
+            raw_row = parse_qs(path.query).get('row', [''])[0]
+            if not re.fullmatch(r'[1-9][0-9]{0,4}', raw_row):
+                self.respond(400, {'error': 'Выберите допустимую строку книги'})
+                return
+            row_number = int(raw_row)
+            cached = get_cached_default_classification(row_number)
+            if cached is not None:
+                allowed, retry_after = STATIC_LIMITER.allow(client_ip)
+                if not allowed:
+                    self.respond(429, {'error': 'Слишком много запросов. Подождите несколько секунд.'}, retry_after=retry_after)
+                    return
+                self.respond(200, cached)
+                return
+            allowed, retry_after = CLASSIFY_LIMITER.allow(client_ip)
+            if not allowed:
+                self.respond(429, {'error': 'Слишком много запросов. Подождите несколько секунд.'}, retry_after=retry_after)
+                return
+            if not CLASSIFY_SEMAPHORE.acquire(blocking=False):
+                self.respond(503, {'error': 'Сервис обрабатывает другие запросы. Повторите через несколько секунд.'}, retry_after=5)
+                return
+            try:
+                result = classify_default_book(row_number)
+                self.respond(200, result)
+            except InputError as exc:
+                self.respond(400, {'error': str(exc)})
+            except Exception:
+                print('Unhandled server error in POST /api/default-classify', file=sys.stderr, flush=True)
+                self.respond(500, {'error': 'Внутренняя ошибка сервиса. Повторите попытку позже.'})
+            finally:
+                CLASSIFY_SEMAPHORE.release()
+            return
+
         limiter = CATALOG_LIMITER if path.path == '/api/catalog' else CLASSIFY_LIMITER
         allowed, retry_after = limiter.allow(client_ip)
         if not allowed:
@@ -496,6 +676,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     print('Откройте http://127.0.0.1:8765/')
+    threading.Thread(target=_warmup_default_catalog, daemon=True).start()
     server = ThreadingHTTPServer((os.environ.get('NKT_WEB_HOST', '127.0.0.1'), 8765), Handler)
     server.daemon_threads = True
     server.serve_forever()

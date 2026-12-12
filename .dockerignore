@@ -4,6 +4,7 @@
 !nkt_agent/__init__.py
 !nkt_agent/analysis.py
 !nkt_agent/anchor_pipeline.py
+!nkt_agent/catboost_model.py
 !nkt_agent/classification.py
 !nkt_agent/data_research.py
 !nkt_agent/features.py
