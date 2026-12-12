@@ -33,26 +33,34 @@ export default function OilFinale({ finaleTrackRef, finaleStickyRef, finaleCanva
       <div className="finale-sticky" ref={finaleStickyRef} data-qr-ready="false">
         <canvas ref={finaleCanvasRef} className="finale-canvas" aria-hidden="true" />
 
-        <div className="qr-finale-content" ref={qrContentRef}>
-          <div className="finale-header">
-            <h2>Прогноз НКТ</h2>
-            <span>КОМАНДА W</span>
-          </div>
+        <div className="qr-finale-scroll">
+          <div className="qr-finale-content" ref={qrContentRef}>
+            <div className="finale-header">
+              <h2>Прогноз НКТ</h2>
+              <span>КОМАНДА W</span>
+            </div>
 
-          <div className="qr-grid">
-            {QR_SLOTS.map(slot => (
-              <article className="qr-slot" key={slot.index}>
-                <div className="qr-slot-top">
-                  <h3>{slot.title}</h3>
-                  <span>{slot.index}</span>
-                </div>
-                <a href={slot.href} target="_blank" rel="noopener noreferrer" className="qr-link">
-                  <div className="qr-frame" aria-label={`QR-код ${slot.title}`}>
-                    <img src={slot.qrSrc} alt={`QR-код: ${slot.title}`} className="qr-placeholder-svg" />
+            <div className="qr-grid">
+              {QR_SLOTS.map(slot => (
+                <article className="qr-slot" key={slot.index}>
+                  <div className="qr-slot-top">
+                    <h3>{slot.title}</h3>
+                    <span>{slot.index}</span>
                   </div>
-                </a>
-              </article>
-            ))}
+                  <a href={slot.href} target="_blank" rel="noopener noreferrer" className="qr-link">
+                    <div className="qr-frame" aria-label={`QR-код ${slot.title}`}>
+                      <img src={slot.qrSrc} alt={`QR-код: ${slot.title}`} className="qr-placeholder-svg" />
+                    </div>
+                  </a>
+                </article>
+              ))}
+            </div>
+
+            <div className="finale-mobile-back">
+              <a className="btn stone-btn" href="#analysis">
+                ↑ Вернуться к аналитике
+              </a>
+            </div>
           </div>
         </div>
       </div>

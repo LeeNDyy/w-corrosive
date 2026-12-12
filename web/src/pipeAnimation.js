@@ -729,6 +729,10 @@ export function createFinaleController() {
         if (qrContentEl) {
           qrContentEl.style.opacity = '0';
           qrContentEl.style.transform = 'translate3d(0, 24px, 0)';
+          const scrollWrap = qrContentEl.parentElement;
+          if (scrollWrap && scrollWrap.classList.contains('qr-finale-scroll')) {
+            scrollWrap.scrollTop = 0;
+          }
         }
         if (finaleStickyEl && lastQrReady !== 'false') {
           lastQrReady = 'false';
@@ -984,7 +988,7 @@ export function createFinaleController() {
         qrContentEl.style.transform = `translate3d(0, ${((1 - qrEase) * 22).toFixed(1)}px, 0)`;
       }
     }
-    const readyStr = qrProgress > 0.75 ? 'true' : 'false';
+    const readyStr = qrProgress > 0.35 ? 'true' : 'false';
     if (finaleStickyEl && readyStr !== lastQrReady) {
       lastQrReady = readyStr;
       finaleStickyEl.dataset.qrReady = readyStr;

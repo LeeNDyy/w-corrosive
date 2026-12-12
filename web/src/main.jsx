@@ -32,12 +32,27 @@ const pages = [
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const routeFromHash = () => pages.find(page => `#${page.route}` === window.location.hash)?.route;
 
+function pickTopRow(loaded) {
+  const ranked = loaded
+    .filter(item => item.forecast)
+    .sort(
+      (a, b) =>
+        (a.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) -
+          (b.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) ||
+        Number(b.corrosionObserved === true) - Number(a.corrosionObserved === true) ||
+        b.forecast.rate - a.forecast.rate ||
+        a.row - b.row,
+    );
+  return ranked[0]?.row ?? loaded[0]?.row ?? null;
+}
+
 if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
 
 async function post(path, body, contentType) {
   let response;
+  const headers = contentType ? { 'Content-Type': contentType } : undefined;
   try {
-    response = await fetch(path, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+    response = await fetch(path, { method: 'POST', headers, body });
   } catch {
     throw new Error('Сервер недоступен. Проверьте, запущен ли локальный сервер.');
   }
@@ -102,6 +117,7 @@ function UploadSection({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
   const activeMeta = file ? { name: file.name, size: file.size } : fileMeta;
+  const isDefaultActive = Boolean(fileMeta?.isDefault && !file && records);
 
   const stats = useMemo(() => {
     if (!records) return null;
@@ -114,8 +130,9 @@ function UploadSection({
       <div className="editorial-block left upload-card-left">
         <h2>Данные скважины</h2>
         <p>
-          Загрузите книгу Excel с параметрами НКТ. После проверки откроется полный список
-          критических труб.
+          {isDefaultActive
+            ? 'Промысловая книга уже загружена — можно сразу выбирать любую НКТ ниже или заменить файл своей таблицей Excel.'
+            : 'Загрузите книгу Excel с параметрами НКТ. После проверки откроется полный список критических труб.'}
         </p>
         <div className="inline-figures">
           {stats ? (
@@ -167,11 +184,13 @@ function UploadSection({
           <span className="file-meta">
             {activeMeta
               ? `XLSX · ${formatNumber(activeMeta.size / 1024, 0)} КБ · ${
-                  restoredFromCache && records
-                    ? 'восстановлено из кэша сессии'
-                    : records
-                      ? 'загружено и готово'
-                      : 'готов к расчёту'
+                  isDefaultActive
+                    ? 'предзагружено · готово к анализу'
+                    : restoredFromCache && records
+                      ? 'восстановлено из кэша сессии'
+                      : records
+                        ? 'загружено и готово'
+                        : 'готов к расчёту'
                 }`
               : 'XLSX · параметры НКТ · до 20 МБ'}
           </span>
@@ -237,20 +256,23 @@ function UploadSection({
   );
 }
 
-function Classifier({ file, record, cachedResult, onClassified }) {
+function Classifier({ file, isDefaultDataset, record, cachedResult, onClassified }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const result = cachedResult ?? null;
+  const canClassify = Boolean(file || isDefaultDataset);
 
   async function run() {
-    if (!file) {
+    if (!canClassify) {
       setError('Исходный файл Excel недоступен в кэше. Выберите файл заново в разделе загрузки.');
       return;
     }
     setBusy(true);
     setError('');
     try {
-      const next = await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream');
+      const next = file
+        ? await post(`/api/classify?row=${record.row}`, file, 'application/octet-stream')
+        : await post(`/api/default-classify?row=${record.row}`);
       onClassified(record.row, next);
     } catch (failure) {
       setError(failure.message);
@@ -269,7 +291,7 @@ function Classifier({ file, record, cachedResult, onClassified }) {
             результат кэшируется в сессии.
           </p>
         </div>
-        <button className="btn stone-btn" type="button" onClick={run} disabled={busy || !file}>
+        <button className="btn stone-btn" type="button" onClick={run} disabled={busy || !canClassify}>
           {busy
             ? 'Обучение или расчёт…'
             : result
@@ -327,7 +349,7 @@ function Classifier({ file, record, cachedResult, onClassified }) {
   );
 }
 
-function AnalyticsSection({ records, record, file, classifications, onClassified }) {
+function AnalyticsSection({ records, record, file, isDefaultDataset, classifications, onClassified }) {
   const scenario = record?.forecast;
 
   // Initial empty state (before dataset upload or pipe selection): unified split-grid frameless rounded-blur cards around the open pipe
@@ -436,10 +458,11 @@ function AnalyticsSection({ records, record, file, classifications, onClassified
         </div>
       )}
 
-      {(file || classifications[record.row]) && (
+      {(file || isDefaultDataset || classifications[record.row]) && (
         <Classifier
-          key={`${file?.name ?? 'cached'}-${record.row}`}
+          key={`${file?.name ?? (isDefaultDataset ? 'default' : 'cached')}-${record.row}`}
           file={file}
+          isDefaultDataset={isDefaultDataset}
           record={record}
           cachedResult={classifications[record.row]}
           onClassified={onClassified}
@@ -507,14 +530,48 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const record = records?.find(item => item.row === selected);
+  const isDefaultDataset = Boolean(fileMeta?.isDefault && !file);
 
   // Restore binary File from IndexedDB after reload so TabPFN can classify new rows without re-uploading
   useEffect(() => {
-    if (!initialCache?.sessionId) return;
+    if (!initialCache?.sessionId || initialCache?.fileMeta?.isDefault) return;
     let active = true;
     loadCachedFile(initialCache.sessionId).then(restored => {
       if (active && restored) setFile(restored);
     });
+    return () => {
+      active = false;
+    };
+  }, [initialCache]);
+
+  // Auto-load the server's preloaded demo dataset on first visit so presentation guests can explore immediately
+  useEffect(() => {
+    if (initialCache?.records?.length) return;
+    let active = true;
+    setBusy(true);
+    fetch('/api/default-catalog')
+      .then(async response => {
+        if (!response.ok) return null;
+        if (!response.headers.get('Content-Type')?.includes('application/json')) return null;
+        return response.json();
+      })
+      .then(data => {
+        if (!active || !data?.records?.length) return;
+        setFileMeta({
+          name: data.name || 'NKT case.xlsx',
+          size: data.size || 0,
+          isDefault: true,
+        });
+        setRecords(data.records);
+        setSelected(pickTopRow(data.records));
+        setRestoredFromCache(false);
+      })
+      .catch(() => {
+        // Fallback silently to manual upload if default dataset is unavailable
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
     return () => {
       active = false;
     };
@@ -701,17 +758,7 @@ function App() {
       const { records: loaded } = await post('/api/catalog', file, 'application/octet-stream');
       if (!loaded.length) throw new Error('В загруженной книге нет записей НКТ.');
       setRecords(loaded);
-      const ranked = loaded
-        .filter(item => item.forecast)
-        .sort(
-          (a, b) =>
-            (a.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) -
-              (b.forecast.result?.scenarios?.[0]?.wall_at_horizon_mm ?? 999) ||
-            Number(b.corrosionObserved === true) - Number(a.corrosionObserved === true) ||
-            b.forecast.rate - a.forecast.rate ||
-            a.row - b.row,
-        );
-      setSelected(ranked[0]?.row ?? loaded[0]?.row ?? null);
+      setSelected(pickTopRow(loaded));
 
       const pipesEl = document.getElementById('pipes');
       if (pipesEl) pipesEl.scrollIntoView({ behavior: 'smooth' });
@@ -782,6 +829,7 @@ function App() {
             records={records}
             record={record}
             file={file}
+            isDefaultDataset={isDefaultDataset}
             classifications={classifications}
             onClassified={handleClassified}
           />
