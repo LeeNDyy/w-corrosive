@@ -73,7 +73,8 @@ class WebClassifierTests(unittest.TestCase):
         # 2 fold fits + 1 final fit = 3 fits total, cached across both requests
         self.assertEqual((FakeModel.fits, prepare.call_count, chooser.call_count), (3, 1, 1))
         self.assertEqual(chooser.call_args.kwargs['objective'], 'defense')
-        self.assertEqual(first['training_mode'], 'causal_t03_physics_synth')
+        self.assertEqual(first['training_mode'], 'causal_t03_physics_hybrid6')
+        self.assertEqual(first['physics_features_count'], 6)
         self.assertEqual(first['causal_excluded_features'], [OPERATING_DAYS])
         self.assertEqual(first['train_real_rows'], 4)
         self.assertEqual(first['train_synthetic_rows'], 4)

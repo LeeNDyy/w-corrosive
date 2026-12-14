@@ -36,7 +36,12 @@ def validate_checkpoint(checkpoint):
 
 def tabpfn_columns(X):
     X = np.asarray(X, dtype=object)
-    return np.concatenate((X[:, len(NUMERIC_FEATURES):], X[:, :len(NUMERIC_FEATURES)]), axis=1)
+    cat = X[:, len(NUMERIC_FEATURES):len(FEATURE_COLUMNS)]
+    num = X[:, :len(NUMERIC_FEATURES)]
+    extra = X[:, len(FEATURE_COLUMNS):]
+    if extra.shape[1]:
+        return np.concatenate((cat, num, extra), axis=1)
+    return np.concatenate((cat, num), axis=1)
 
 
 class LocalTabPFNV2(ClassifierMixin, BaseEstimator):

@@ -16,7 +16,6 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
 from .analysis import DEFAULT_BOOK, InputError
-from .catboost_model import regularized_catboost
 from .features import FEATURE_COLUMNS, make_preprocessor
 from .validation import RANDOM_STATE, prepare_data, validate_folds
 
@@ -33,6 +32,7 @@ OBJECTIVES = {
 
 def candidates(estimator="auto"):
     if estimator == "catboost":
+        from .catboost_model import regularized_catboost
         return {"catboost_depth4": regularized_catboost()}
     if estimator != "auto":
         raise InputError(f"Неизвестный вариант модели: {estimator}")

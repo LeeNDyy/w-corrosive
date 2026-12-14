@@ -322,7 +322,7 @@ function Classifier({ file, isDefaultDataset, record, cachedResult, onClassified
             <div className="ledger-cell">
               <span>PR-AUC (AP) · главная</span>
               <strong>
-                {result.oof_pr_auc != null ? formatNumber(result.oof_pr_auc, 4) : '0,8699'}
+                {result.oof_pr_auc != null ? formatNumber(result.oof_pr_auc, 4) : '0,8619'}
               </strong>
             </div>
             <div className="ledger-cell">
@@ -338,7 +338,11 @@ function Classifier({ file, isDefaultDataset, record, cachedResult, onClassified
               ? ` (на OOF: Precision ${formatNumber(result.oof_precision * 100, 1)}%, Recall ${formatNumber(result.oof_recall * 100, 1)}%)`
               : ''}
             {result.train_real_rows != null && result.train_synthetic_rows != null
-              ? `. Каузальное обучение без ННО: ${formatNumber(result.train_real_rows, 0)} реальных + ${formatNumber(result.train_synthetic_rows, 0)} физически-синтетических строк`
+              ? `. Гибридное каузальное обучение без ННО${
+                  result.physics_features_count
+                    ? ` (+${result.physics_features_count} физ. формул)`
+                    : ''
+                }: ${formatNumber(result.train_real_rows, 0)} реальных + ${formatNumber(result.train_synthetic_rows, 0)} физически-синтетических строк`
               : ''}
             . Группа скважины: {result.training_well_group ? 'в обучении' : 'не найдена в обучении'}.
             Коды 0 и 1 соответствуют меткам книги; оценка модели не является вероятностью отказа.
@@ -438,7 +442,11 @@ function AnalyticsSection({ records, record, file, isDefaultDataset, classificat
           <span>До порога −{scenario?.criticalThinningPercent ?? CRITICAL_THINNING_PERCENT}%</span>
           <strong>
             {scenario?.daysToLimit != null
-              ? `${formatNumber(scenario.daysToLimit, 0)} сут`
+              ? scenario.daysToLimit >= 3650
+                ? '> 10 лет'
+                : scenario.daysToLimit >= 730
+                  ? `${formatNumber(scenario.daysToLimit / 365, 1)} г.`
+                  : `${formatNumber(scenario.daysToLimit, 0)} сут`
               : record.corrosionObserved === true
                 ? 'Коррозия: Да'
                 : '—'}
@@ -482,12 +490,38 @@ function AnalyticsSection({ records, record, file, isDefaultDataset, classificat
               .
             </p>
             <p>
-              Скорости аналогов из XLSX (мм/год):{' '}
-              {[...scenario.referenceRates]
-                .sort((a, b) => a - b)
-                .map(rate => formatNumber(rate, 4))
-                .join(' / ')}
-              .
+              {scenario.rateModel === 'physics_dwm' && scenario.physics ? (
+                <>
+                  Физическая модель де Ваарда — Миллиамса (с поправками на pH, обводнённость и
+                  защитную плёнку FeCO₃): pCO₂ ={' '}
+                  {scenario.physics.pCo2Bar != null
+                    ? `${formatNumber(scenario.physics.pCo2Bar, 2)} бар`
+                    : '—'}
+                  , базовая V ={' '}
+                  {scenario.physics.vDwmBase != null
+                    ? `${formatNumber(scenario.physics.vDwmBase, 3)} мм/год`
+                    : '—'}
+                  , расчётная V = {formatNumber(scenario.rate, 3)} мм/год
+                  {scenario.physics.lsi != null
+                    ? `, индекс Ланжелье LSI = ${formatNumber(scenario.physics.lsi, 2)}`
+                    : ''}
+                  . Границы коридора (NORSOK / базовый / консервативный):{' '}
+                  {[...scenario.referenceRates]
+                    .sort((a, b) => a - b)
+                    .map(rate => formatNumber(rate, 3))
+                    .join(' / ')}{' '}
+                  мм/год.
+                </>
+              ) : (
+                <>
+                  Скорости аналогов из XLSX (мм/год):{' '}
+                  {[...scenario.referenceRates]
+                    .sort((a, b) => a - b)
+                    .map(rate => formatNumber(rate, 4))
+                    .join(' / ')}
+                  .
+                </>
+              )}
             </p>
           </SmoothDisclosure>
         )}
@@ -508,8 +542,10 @@ function AnalyticsSection({ records, record, file, isDefaultDataset, classificat
         <p className="method-note">
           Отсчёт начинается с толщины из строки XLSX; критический порог утонения задан на уровне −
           {scenario.criticalThinningPercent ?? CRITICAL_THINNING_PERCENT}% (остаток{' '}
-          {formatNumber(scenario.limit ?? criticalWallLimit(record.thickness))} мм). Диапазон
-          показывает разброс сценариев по скоростям аналогов из других скважин.
+          {formatNumber(scenario.limit ?? criticalWallLimit(record.thickness))} мм).{' '}
+          {scenario.rateModel === 'physics_dwm'
+            ? 'Скорость рассчитана по физической модели де Ваарда — Миллиамса (с поправками на pH, обводнённость и плёнку FeCO₃); диапазон показывает коридор от режима замедленного потока (NORSOK) до ослабления защитной плёнки.'
+            : 'Диапазон показывает разброс сценариев по скоростям аналогов из других скважин.'}
         </p>
       )}
     </div>

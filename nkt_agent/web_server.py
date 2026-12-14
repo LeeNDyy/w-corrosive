@@ -21,6 +21,7 @@ from openpyxl.xml.functions import iterparse
 from . import web_model_client
 from .analysis import FIELD, InputError, TARGET, WELL
 from .features import FEATURE_COLUMNS
+from .physics import PHYSICS_INPUT_COLUMNS, physical_rate_band
 from .thinning import CRITICAL_THINNING_PERCENT, CRITICAL_THINNING_RATIO, critical_wall_limit, thinning_scenario
 from .well_rate import LIQUID_RATE, WATER_CUT, ReferenceRates, numeric_cell
 
@@ -191,6 +192,11 @@ def search_book(content, well=None):
                 ('depth', 'Глубина скважины, м'), ('operatingDays', 'ННО текущ., сут'),
                 ('failureCount', 'Отказы за весь период, кол-во'),
             ) if headers.count(name) == 1}
+            physics_columns = {
+                name: headers.index(name)
+                for name in PHYSICS_INPUT_COLUMNS
+                if headers.count(name) == 1
+            }
             references = ReferenceRates(headers)
             matches = []
             for row_number, row in enumerate(rows, 2):
@@ -216,19 +222,32 @@ def search_book(content, well=None):
                 }
                 for key, column in extra_columns.items():
                     item[key] = str(row[column]).strip() if row[column] is not None else None
-                matches.append((item, references.values(row)))
+                phys_values = {name: row[column] for name, column in physics_columns.items()}
+                matches.append((item, references.values(row), phys_values))
             reference_wells = {row[0] for row in references.rows}
             scales_by_well = {None: references.scales()} if matches else {}
             result = []
-            for item, features in matches:
+            for item, features, phys_values in matches:
                 rates = ()
+                rate_model = 'analogues'
+                phys_details = None
                 code = item['well']
-                if code and item['thickness'] is not None:
-                    key = code if code in reference_wells else None
-                    if key not in scales_by_well:
-                        scales_by_well[key] = references.scales(key)
-                    rates = references.nearby_rates(features, scales_by_well[key], code)
-                item['forecast'] = automatic_scenario(item['thickness'], rates)
+                if item['thickness'] is not None:
+                    phys_rates, phys_details = physical_rate_band(phys_values)
+                    if phys_rates:
+                        rates = phys_rates
+                        rate_model = 'physics_dwm'
+                    elif code:
+                        key = code if code in reference_wells else None
+                        if key not in scales_by_well:
+                            scales_by_well[key] = references.scales(key)
+                        rates = references.nearby_rates(features, scales_by_well[key], code)
+                item['forecast'] = automatic_scenario(
+                    item['thickness'],
+                    rates,
+                    rate_model=rate_model,
+                    physics=phys_details,
+                )
                 result.append(item)
             return result
         finally:
@@ -270,21 +289,32 @@ def classify_book(content, row_number):
         raise InputError('Не удалось прочитать выбранную строку XLSX для классификации') from exc
 
 
-def automatic_scenario(thickness, rates, critical_ratio=CRITICAL_THINNING_RATIO):
+def automatic_scenario(
+    thickness,
+    rates,
+    critical_ratio=CRITICAL_THINNING_RATIO,
+    *,
+    rate_model='analogues',
+    physics=None,
+):
     if thickness is None or not rates:
         return None
     rate = median(rates)
     limit = critical_wall_limit(thickness, critical_ratio)
     results = [thinning_scenario(thickness, limit, rate, days) for days in HORIZONS]
-    return {
+    payload = {
         'current': thickness,
         'rate': rate,
         'limit': limit,
         'criticalThinningPercent': round(critical_ratio * 100, 2) if critical_ratio != CRITICAL_THINNING_RATIO else CRITICAL_THINNING_PERCENT,
         'daysToLimit': results[0]['days_to_limit'],
         'referenceRates': rates,
+        'rateModel': rate_model,
         'result': {'scenarios': results, 'crossing_date': None},
     }
+    if physics is not None:
+        payload['physics'] = physics
+    return payload
 
 
 def _default_workbook_path():

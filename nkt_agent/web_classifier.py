@@ -11,6 +11,7 @@ from .analysis import DEFAULT_BOOK
 from .anchor_pipeline import CAUSAL_MASKED_FEATURES
 from .classification import choose_threshold
 from .features import FEATURE_COLUMNS, feature_matrix, mask_features
+from .physics import PHYSICS_FEATURE_NAMES, append_physics_features
 from .synthetic import augment_train_physics, check_physical_invariants
 from .tabpfn_model import LocalTabPFNV2
 from .thinning import CRITICAL_THINNING_PERCENT
@@ -45,8 +46,10 @@ def _fit_causal_physics_tabpfn(prepared, checkpoint):
             random_state=RANDOM_STATE,
         )
         fold_model = clone(candidate)
-        fold_model.fit(X_fit_aug, y_fit_aug)
-        oof_scores[val_idx] = fold_model.predict_proba(X_train_causal[val_idx])[:, 1]
+        fold_model.fit(append_physics_features(X_fit_aug), y_fit_aug)
+        oof_scores[val_idx] = fold_model.predict_proba(
+            append_physics_features(X_train_causal[val_idx])
+        )[:, 1]
 
     if folds and not np.isnan(oof_scores).any():
         oof_metrics, target_met = choose_threshold(y_train, oof_scores, objective='defense')
@@ -66,11 +69,12 @@ def _fit_causal_physics_tabpfn(prepared, checkpoint):
         if violations:
             raise ValueError(f'Нарушение физических инвариантов синтетики: {violations[0]}')
 
-    candidate.fit(X_final, y_final)
+    candidate.fit(append_physics_features(X_final), y_final)
     stats = {
         'train_real_rows': int(len(y_train)),
         'train_synthetic_rows': int(len(X_final) - len(y_train)),
         'train_total_rows': int(len(X_final)),
+        'physics_features_count': len(PHYSICS_FEATURE_NAMES),
     }
     return candidate, oof_metrics, target_met, stats
 
@@ -81,7 +85,9 @@ def serve(checkpoint):
         try:
             request = json.loads(line)
             with contextlib.redirect_stdout(sys.stderr):
-                X = mask_features(feature_matrix(FEATURE_COLUMNS, [request['features']]), CAUSAL_MASKED_FEATURES)
+                X = append_physics_features(
+                    mask_features(feature_matrix(FEATURE_COLUMNS, [request['features']]), CAUSAL_MASKED_FEATURES)
+                )
                 if model is None:
                     prepared = prepare_data(DEFAULT_BOOK)
                     model, oof_metrics, target_met, train_stats = _fit_causal_physics_tabpfn(prepared, checkpoint)
@@ -91,7 +97,8 @@ def serve(checkpoint):
                 raise ValueError('Модель вернула недопустимую оценку')
             result = {
                 'model': 'TabPFN v2',
-                'training_mode': 'causal_t03_physics_synth',
+                'training_mode': 'causal_t03_physics_hybrid6',
+                'physics_features_count': train_stats['physics_features_count'],
                 'causal_excluded_features': list(CAUSAL_MASKED_FEATURES),
                 'train_real_rows': train_stats['train_real_rows'],
                 'train_synthetic_rows': train_stats['train_synthetic_rows'],

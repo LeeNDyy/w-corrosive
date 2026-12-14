@@ -264,8 +264,8 @@ export default function PipeScene({ children }) {
           <div className="editorial-block left">
             <h1>Как меняется стенка НКТ</h1>
             <p>
-              По параметрам из XLSX сервис подбирает похожие скважины. Их скорости утонения дают
-              диапазон остаточной толщины НКТ.
+              По термобарике, CO₂ и химии воды из XLSX сервис рассчитывает физическую скорость
+              коррозии и оценивает риск гибридной моделью TabPFN v2.
             </p>
           </div>
           <div className="editorial-block right">

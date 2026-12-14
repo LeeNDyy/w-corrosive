@@ -8,6 +8,7 @@
 !nkt_agent/classification.py
 !nkt_agent/data_research.py
 !nkt_agent/features.py
+!nkt_agent/physics.py
 !nkt_agent/synthetic.py
 !nkt_agent/tabpfn_model.py
 !nkt_agent/thinning.py
