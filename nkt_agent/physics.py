@@ -34,6 +34,7 @@ PHYSICS_INPUT_COLUMNS = (
     'Cl-',
     'HCO3-',
     'Общая минерализация, мг/л',
+    'Cреднее значение КВЧ, мг/л',
     'Диаметр НКТ',
     'Толщина стенки НКТ, мм',
 )
@@ -140,33 +141,85 @@ def compute_row_physics(values):
 
 
 def physical_rate_band(values):
-    """Вернуть (rates_tuple, details_dict) для сценария утонения стенки.
+    """Вернуть (rates_tuple, details_dict) для сценария утонения стенки НКТ.
 
-    Базовая скорость — скорректированный де Ваард — Миллиамс (pH, обводнённость, плёнка FeCO3).
-    Нижняя граница — режим замедленного потока (NORSOK / защищённый сценарий).
-    Верхняя граница — ослабление защитной плёнки / ускорение локальной коррозии.
+    Учитывает:
+    - рабочее давление по колонне НКТ P_tubing = 0.5 * (P_res + P_wh);
+    - углекислотную коррозию де Ваарда — Миллиамса (1991) с точным равновесным pH_CO2
+      (без двойного учёта кислотности), поправкой на смачивание и защитную плёнку FeCO3;
+    - базовый фоновый износ углеродистой стали (NACE SP0775 >= 0.03 мм/год + хлориды и КВЧ),
+      чтобы ни одна работающая труба не имела нулевой скорости износа.
     """
-    phys = compute_row_physics(values)
-    v_mid = phys['v_dwm_adj']
-    if v_mid is None or not math.isfinite(v_mid) or v_mid <= 0:
+    T = _parse_float(values.get('Температура пластовая, оC'))
+    P_res = _parse_float(values.get('Давление пластовое, атм'))
+    P_wh = _parse_float(values.get('Давление на устье, атм'))
+    co2_mol = _parse_float(values.get('CO2, % мол,'))
+    pH = _parse_float(values.get('рН воды, ед'))
+    Q = _parse_float(values.get(LIQUID_RATE))
+    wc = _parse_float(values.get(WATER_CUT))
+    rho = _parse_float(values.get('Плотность воды, кг/м3'))
+    cl = _parse_float(values.get('Cl-'))
+    kvch = _parse_float(values.get('Cреднее значение КВЧ, мг/л'))
+    diam = _parse_float(values.get('Диаметр НКТ'))
+    wall = _parse_float(values.get('Толщина стенки НКТ, мм'))
+
+    if P_res is not None and P_res > 0 and P_wh is not None and P_wh > 0:
+        P_tubing = 0.5 * (P_res + P_wh)
+    else:
+        P_tubing = P_res if (P_res is not None and P_res > 0) else P_wh
+
+    if T is None or T <= -200.0 or P_tubing is None or P_tubing <= 0 or co2_mol is None or co2_mol <= 0:
         return (), None
 
-    v_norsok = phys['v_norsok']
-    v_base = phys['v_dwm_base']
-    v_low = min(v_norsok, v_mid * 0.7) if (v_norsok is not None and v_norsok > 0) else v_mid * 0.65
-    v_low = max(1e-5, min(v_low, v_mid))
+    p_co2 = (P_tubing * 1.01325) * (co2_mol / 100.0)
+    log_dwm = 5.8 - 1710.0 / (T + 273.15) + 0.67 * math.log10(p_co2)
+    v_base = 10.0 ** log_dwm
 
-    upper_candidate = max(v_mid * 1.6, v_base if (v_base is not None and v_base > 0) else v_mid * 1.6)
-    v_high = min(upper_candidate, v_mid * 3.0)
+    # Точный равновесный pH чистой воды с CO2: поправка только снижает скорость при pH > pH_CO2
+    ph_co2 = 3.82 + 0.00384 * T - 0.5 * math.log10(max(1e-4, p_co2))
+    log_f_ph = max(-1.6, min(0.0, -0.32 * max(0.0, pH - ph_co2))) if pH is not None else 0.0
+    log_f_wc = math.log10(max(0.02, min(1.0, wc / 100.0))) if (wc is not None and wc < 40.0) else 0.0
+    log_f_scale = max(-0.8, -0.012 * (T - 60.0)) if T > 60.0 else 0.0
+    v_co2 = 10.0 ** (log_dwm + log_f_ph + log_f_wc + log_f_scale)
+
+    # Базовый фоновый электрохимический и абразивный износ углеродистой стали (NACE SP0775)
+    v_bg = 0.03
+    if cl is not None and cl > 0:
+        v_bg += 0.015 * min(1.0, cl / 20000.0)
+    if kvch is not None and kvch > 0:
+        v_bg += 0.015 * min(1.0, kvch / 500.0)
+
+    v_mid = v_bg + v_co2
+    if not math.isfinite(v_mid) or v_mid <= 0:
+        return (), None
+
+    v_liq_ms = None
+    v_norsok = None
+    if Q is not None and Q >= 0 and diam is not None and diam > 10.0:
+        s_mm = wall if (wall is not None and 1.0 <= wall <= 15.0) else 5.5
+        d_in_m = max(0.02, (diam - 2.0 * s_mm) / 1000.0)
+        v_liq_ms = (Q / 86400.0) / (math.pi * (d_in_m * 0.5) ** 2)
+        rho_eff = rho if (rho is not None and rho > 500.0) else 1000.0
+        tau_w = 0.5 * 0.0055 * rho_eff * (v_liq_ms ** 2)
+        exp_s = 0.146 + 0.0324 * math.log10(max(1e-4, p_co2))
+        v_norsok = v_bg + v_co2 * ((max(0.05, tau_w) / 19.0) ** exp_s)
+
+    v_low = min(v_norsok, v_mid * 0.72) if (v_norsok is not None and v_norsok > 0) else v_mid * 0.7
+    v_low = max(0.02, min(v_low, v_mid))
+
+    upper_candidate = max(v_mid * 1.55, v_bg + v_base)
+    v_high = min(upper_candidate, v_mid * 2.8)
     v_high = max(v_mid, v_high)
 
+    phys = compute_row_physics(values)
     details = {
         'model': 'de_waard_milliams_adj',
-        'pCo2Bar': round(phys['p_co2_res_bar'], 4) if phys['p_co2_res_bar'] is not None else None,
-        'vDwmBase': round(v_base, 4) if v_base is not None else None,
+        'pCo2Bar': round(p_co2, 4),
+        'vDwmBase': round(v_base, 4),
         'vDwmAdj': round(v_mid, 4),
+        'vBackground': round(v_bg, 4),
         'vNorsok': round(v_norsok, 4) if v_norsok is not None else None,
-        'vLiqMs': round(phys['v_liq_ms'], 4) if phys['v_liq_ms'] is not None else None,
+        'vLiqMs': round(v_liq_ms, 4) if v_liq_ms is not None else None,
         'lsi': round(phys['lsi_caco3'], 2) if phys['lsi_caco3'] is not None else None,
     }
     return (v_low, v_mid, v_high), details

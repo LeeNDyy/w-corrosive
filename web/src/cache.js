@@ -3,7 +3,7 @@
 // - Auto-cleans when the browser tab closes (sessionStorage), when TTL expires (2 hours),
 //   or when the model/schema version changes.
 
-const CACHE_SCHEMA = 'v4-12pct-physics-hybrid6';
+const CACHE_SCHEMA = 'v5-12pct-physics-calibrated';
 const CACHE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const SESSION_KEY = 'w_corrosive_session_v2';
 const IDB_NAME = 'w_corrosive_cache_v2';

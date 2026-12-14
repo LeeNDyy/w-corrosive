@@ -96,12 +96,17 @@ class PhysicsModelTests(unittest.TestCase):
 
         le_90 = sum(1 for r in with_fc if r['forecast']['daysToLimit'] is not None and r['forecast']['daysToLimit'] <= 90)
         gt_365 = sum(1 for r in with_fc if r['forecast']['daysToLimit'] is None or r['forecast']['daysToLimit'] > 365)
-        self.assertLess(le_90 / len(with_fc), 0.15)
-        self.assertGreater(gt_365 / len(with_fc), 0.65)
+        zeros_90 = sum(1 for r in with_fc if r['forecast']['result']['scenarios'][0]['wall_at_horizon_mm'] == 0)
+        rates = [r['forecast']['rate'] for r in with_fc]
+        self.assertLess(le_90 / len(with_fc), 0.10)
+        self.assertGreater(gt_365 / len(with_fc), 0.75)
+        self.assertEqual(zeros_90, 0)
+        self.assertGreaterEqual(min(rates), 0.03)
+        self.assertLessEqual(max(rates), 8.0)
 
         pos_rates = [r['forecast']['rate'] for r in with_fc if r['corrosionObserved'] is True]
         neg_rates = [r['forecast']['rate'] for r in with_fc if r['corrosionObserved'] is False]
-        self.assertGreater(median(pos_rates), median(neg_rates) * 5)
+        self.assertGreater(median(pos_rates), median(neg_rates) * 3)
 
 
 if __name__ == '__main__':
